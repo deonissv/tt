@@ -25,7 +25,7 @@ export const Canvas: React.FC<{ roomCode: string }> = ({ roomCode }): React.Reac
   const screenCursors = useRef<CursorsPld>({});
   const simulation = useRef<Simulation>();
   const loaded = useRef(false);
-  const room = useRef<RoomDto>();
+  const [room, setRoom] = useState<RoomDto>();
 
   const [downloadProgress, setDownloadProgress] = useState<Tuple<number, 2> | null>(null);
 
@@ -83,7 +83,7 @@ export const Canvas: React.FC<{ roomCode: string }> = ({ roomCode }): React.Reac
     const init = async (): Promise<[SimulationRoom, DownloadProgressPld] | null> => {
       RoomService.getRoom(roomCode)
         .then(r => {
-          room.current = r;
+          if (!controller.signal.aborted) setRoom(r);
         })
         .catch(_ => {
           addToast(`Failed to get room preview`);
@@ -114,6 +114,7 @@ export const Canvas: React.FC<{ roomCode: string }> = ({ roomCode }): React.Reac
         setDownloadProgress,
         onRoomClosed,
         controller.signal,
+        message => addToast(message),
       ).catch(() => {
         if (controller.signal.aborted) return null;
         addToast(`Failed to initialize room`);
@@ -183,12 +184,7 @@ export const Canvas: React.FC<{ roomCode: string }> = ({ roomCode }): React.Reac
 
   return (
     <div className="w-full h-screen m-0 p-0 !overflow-hidden">
-      <HUD
-        onCloseRoom={onCloseRoom}
-        room={room.current}
-        onSetPickHeight={onSetPickHeight}
-        onSetRotateStep={onSetRotateStep}
-      />
+      <HUD onCloseRoom={onCloseRoom} room={room} onSetPickHeight={onSetPickHeight} onSetRotateStep={onSetRotateStep} />
       <div>
         {Object.entries(screenCursors.current).map(([id, [x, y]]) => (
           <div

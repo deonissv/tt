@@ -3,14 +3,15 @@ import { Logger as NestLogger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { Room } from '@prisma/client';
-import { ClientAction, ServerAction, type ServerActionMsg } from '@tt/actions';
+import { ClientAction, ServerAction, readRoomPermissions, type ServerActionMsg } from '@tt/actions';
 import { Channel } from '@tt/channel';
 import type { ActorState, SimulationStateSave } from '@tt/states';
 import { ActorType } from '@tt/states';
 import { getPhSim } from '../../test/testUtils';
 import type { ValidatedUser } from '../auth/validated-user';
 import { ActionHandler } from '../simulation/action-handler';
-import { ServerBase } from '../simulation/actors';
+import { Bag, ServerBase } from '../simulation/actors';
+import { ServerActorBuilder } from '../simulation/serverActorBuilder';
 import { SimulationFactory } from '../simulation/simulation.factory';
 import { initHavok } from '../utils';
 import { AssetUrlService } from './asset-url.service';
@@ -88,6 +89,7 @@ describe('SimulationRoom', () => {
 
     roomTable = {
       roomId: 1,
+      permissions: {},
       code: 'room-1',
       type: 1,
       authorId: user.userId,
@@ -109,6 +111,139 @@ describe('SimulationRoom', () => {
     room.wss.emit('connection', socket);
     return socket;
   }
+
+  describe('player permissions', () => {
+    const restrictedActions = [
+      [ClientAction.PICK_ACTOR, 'move'],
+      [ClientAction.PICK_ITEM, 'draw'],
+      [ClientAction.PICK_ITEM, 'move'],
+      [ClientAction.FLIP, 'flip'],
+      [ClientAction.CW, 'rotate'],
+      [ClientAction.CCW, 'rotate'],
+      [ClientAction.ROLL, 'roll'],
+      [ClientAction.SHUFFLE, 'shuffle'],
+    ] as const;
+
+    it.each(restrictedActions)(
+      'blocks %s when %s is disabled, allows the owner, and allows it again after enabling',
+      async (type, permission) => {
+        room.simulation = { actors: [], toState: () => ({}) } as unknown as SimulationRoom['simulation'];
+        const handle = vi.spyOn(actionsHandler, 'handleActions').mockResolvedValue();
+        const player = connect(otherUser);
+        const owner = connect(user);
+        const send = vi.spyOn(player, 'send');
+        const disabled = { ...readRoomPermissions({}), [permission]: false };
+        room.setPermissions(disabled);
+        const action = { type, payload: 'actor' };
+        player.onmessage!({ target: player, data: JSON.stringify([action]) });
+        expect(handle.mock.calls.at(-1)?.[0]).toEqual([]);
+        expect(send).toHaveBeenCalledWith(expect.stringContaining(ServerAction.PERMISSION_DENIED));
+        owner.onmessage!({ target: owner, data: JSON.stringify([action]) });
+        expect(handle.mock.calls.at(-1)?.[0]).toEqual([action]);
+        room.setPermissions(readRoomPermissions({}));
+        player.onmessage!({ target: player, data: JSON.stringify([action]) });
+        expect(handle.mock.calls.at(-1)?.[0]).toEqual([action]);
+        await Promise.resolve();
+      },
+    );
+
+    it('releases a draw that finishes after movement is revoked', async () => {
+      room.simulation = { actors: [], toState: () => ({}) } as unknown as SimulationRoom['simulation'];
+      const player = connect(otherUser);
+      let finish!: () => void;
+      const drawing = new Promise<void>(resolve => {
+        finish = resolve;
+      });
+      vi.spyOn(actionsHandler, 'handlePickItem').mockReturnValue(drawing);
+      const release = vi.spyOn(actionsHandler, 'releaseHeld');
+      player.onmessage!({ target: player, data: JSON.stringify([{ type: ClientAction.PICK_ITEM, payload: 'bag' }]) });
+      room.setPermissions({ ...readRoomPermissions({}), move: false });
+      release.mockClear();
+      finish();
+      await drawing;
+      expect(release).toHaveBeenCalledWith(expect.objectContaining({ userId: otherUser.userId }), []);
+    });
+
+    it.each([
+      { movement: 'allowed', move: true },
+      { movement: 'revoked', move: false },
+    ])('settles each draw without waiting for its batch when movement is $movement', async ({ move }) => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      room.simulation = sim;
+      const player = connect(otherUser);
+      const children = ['first', 'second'].map(guid => {
+        const state: ActorState = { type: ActorType.ACTOR, guid, name: guid, model: { meshURL: '' } };
+        return new ServerBase(state, CreateBox(guid, { size: 1 }, sim.scene));
+      });
+      const [first, second] = children;
+      const bag = new Bag(
+        { type: ActorType.BAG, guid: 'bag', name: 'bag', containedObjects: children.map(child => child.toState()) },
+        CreateBox('bag', { size: 1 }, sim.scene),
+      );
+      let finishFirst!: (actor: ServerBase) => void;
+      let finishSecond!: (actor: ServerBase) => void;
+      const firstBuild = new Promise<ServerBase>(resolve => (finishFirst = resolve));
+      const secondBuild = new Promise<ServerBase>(resolve => (finishSecond = resolve));
+      const build = vi
+        .spyOn(ServerActorBuilder, 'build')
+        .mockReturnValueOnce(firstBuild)
+        .mockReturnValueOnce(secondBuild);
+      const firstPick = vi.spyOn(first, 'pick');
+      const secondPick = vi.spyOn(second, 'pick');
+
+      try {
+        player.onmessage!({
+          target: player,
+          data: JSON.stringify([
+            { type: ClientAction.PICK_ITEM, payload: bag.guid },
+            { type: ClientAction.PICK_ITEM, payload: bag.guid },
+          ]),
+        });
+        expect(build).toHaveBeenCalledTimes(2);
+        expect(firstPick).not.toHaveBeenCalled();
+        expect(secondPick).not.toHaveBeenCalled();
+        room.setPermissions({ ...readRoomPermissions({}), move });
+
+        finishFirst(first);
+        // Flush promise continuations without completing the second build or advancing real time.
+        await vi.advanceTimersByTimeAsync(0);
+        expect(firstPick).toHaveBeenCalledExactlyOnceWith(otherUser.code, expect.any(Number));
+        expect(secondPick).not.toHaveBeenCalled();
+        expect(first.picked).toBe(move ? otherUser.code : null);
+
+        finishSecond(second);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(secondPick).toHaveBeenCalledExactlyOnceWith(otherUser.code, expect.any(Number));
+        expect(second.picked).toBe(move ? otherUser.code : null);
+      } finally {
+        // Settle both builds even if an assertion fails, then dispose the test scene.
+        finishFirst(first);
+        finishSecond(second);
+        await vi.advanceTimersByTimeAsync(0);
+        sim.dispose();
+      }
+    });
+
+    it('releases player holds when movement is revoked and keeps release actions available', async () => {
+      room.simulation = { actors: [], toState: () => ({}) } as unknown as SimulationRoom['simulation'];
+      const player = connect(otherUser);
+      connect(user);
+      const release = vi.spyOn(actionsHandler, 'releaseHeld');
+      const handle = vi.spyOn(actionsHandler, 'handleActions').mockResolvedValue();
+      room.setPermissions({ ...readRoomPermissions({}), move: false });
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(release.mock.calls[0][0].userId).toBe(otherUser.userId);
+      const actions = [
+        { type: ClientAction.MOVE_ACTOR, payload: { guid: 'actor', position: [1, 1] } },
+        { type: ClientAction.RELEASE_ACTOR, payload: 'actor' },
+        { type: ClientAction.SET_PICK_HEIGHT, payload: 2 },
+      ];
+      player.onmessage!({ target: player, data: JSON.stringify(actions) });
+      expect(handle.mock.calls.at(-1)?.[0]).toEqual(actions.slice(1));
+      await Promise.resolve();
+    });
+  });
 
   describe('factory.create', () => {
     it('produces a room with no clients or cursors', () => {

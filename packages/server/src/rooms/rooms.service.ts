@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { readRoomPermissions, type RoomPermissions } from '@tt/actions';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { Prisma, Room } from '@prisma/client';
 import { GamesService } from '../games/games.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -15,6 +16,8 @@ import { SimulationRoomFactory } from './simulation-room.factory';
 @Injectable()
 export class RoomsService {
   private readonly logger = new Logger('RoomsService');
+  private readonly resumingRooms = new Map<string, { permissions?: RoomPermissions }>();
+  private readonly permissionSaves = new Map<string, Promise<RoomPermissions>>();
 
   constructor(
     private readonly prismaService: PrismaService,
@@ -153,7 +156,35 @@ export class RoomsService {
 
     await this.policyControl.authorize(user, 'read', 'Room', room);
 
-    return room;
+    return { ...room, permissions: readRoomPermissions(room.permissions) };
+  }
+
+  async updatePermissions(
+    user: ValidatedUser,
+    roomCode: string,
+    permissions: RoomPermissions,
+  ): Promise<RoomPermissions> {
+    // Keep persistence and live enforcement ordered together, including delayed DB responses.
+    const previous = this.permissionSaves.get(roomCode) ?? Promise.resolve();
+    const save = previous
+      .catch(() => undefined)
+      .then(async () => {
+        const room = await this.findRoomByCode(roomCode);
+        if (!room) throw new NotFoundException('Room not found');
+        if (room.authorId !== user.userId) throw new ForbiddenException('Only the room owner can change permissions');
+        const policy = readRoomPermissions(permissions);
+        await this.prismaService.room.update({ where: { code: roomCode }, data: { permissions: policy } });
+        const resuming = this.resumingRooms.get(roomCode);
+        if (resuming) resuming.permissions = policy;
+        this.roomRegistry.get(roomCode)?.setPermissions(policy);
+        return policy;
+      });
+    this.permissionSaves.set(roomCode, save);
+    try {
+      return await save;
+    } finally {
+      if (this.permissionSaves.get(roomCode) === save) this.permissionSaves.delete(roomCode);
+    }
   }
 
   /**
@@ -164,37 +195,45 @@ export class RoomsService {
    * @throws BadRequestException if the room is already started or not found.
    */
   async resumeRoom(roomCode: string): Promise<string> {
-    if (this.roomRegistry.has(roomCode)) {
+    if (this.roomRegistry.has(roomCode) || this.resumingRooms.has(roomCode)) {
       throw new BadRequestException('Room already started');
     }
 
-    const room = await this.findRoomByCode(roomCode);
+    const resuming: { permissions?: RoomPermissions } = {};
+    this.resumingRooms.set(roomCode, resuming);
+    try {
+      const room = await this.findRoomByCode(roomCode);
 
-    if (!room) {
-      throw new BadRequestException('Room not found');
-    }
+      if (!room) {
+        throw new BadRequestException('Room not found');
+      }
 
-    const lastState = await this.getRoomLastState(room.roomId);
-    const updates = await this.prismaService.roomProgressUpdate.findMany({
-      where: {
-        roomId: room.roomId,
-        order: {
-          gt: lastState.order,
+      const lastState = await this.getRoomLastState(room.roomId);
+      const updates = await this.prismaService.roomProgressUpdate.findMany({
+        where: {
+          roomId: room.roomId,
+          order: {
+            gt: lastState.order,
+          },
         },
-      },
-      orderBy: {
-        order: 'asc',
-      },
-    });
+        orderBy: {
+          order: 'asc',
+        },
+      });
 
-    const simSave = lastState.content;
+      const simSave = lastState.content;
 
-    let finalSimSave = structuredClone(simSave);
-    updates.forEach(update => {
-      finalSimSave = Simulation.mergeStateDelta(finalSimSave, update.content as SimulationStateUpdate);
-    });
+      let finalSimSave = structuredClone(simSave);
+      updates.forEach(update => {
+        finalSimSave = Simulation.mergeStateDelta(finalSimSave, update.content as SimulationStateUpdate);
+      });
 
-    return this.startSimulationRoom(room, finalSimSave);
+      // No await between applying pending permissions and registering the live room.
+      if (resuming.permissions) room.permissions = resuming.permissions;
+      return this.startSimulationRoom(room, finalSimSave);
+    } finally {
+      this.resumingRooms.delete(roomCode);
+    }
   }
 
   /**

@@ -11,10 +11,20 @@ export class ActionHandler {
   actors: ServerBase[] = [];
   client: Client;
 
-  handleActions(actions: ClientActionMsg[], actors: ServerBase[], client: Client): Promise<void> {
+  handleActions(
+    actions: ClientActionMsg[],
+    actors: ServerBase[],
+    client: Client,
+    onDrawComplete?: () => void,
+  ): Promise<void> {
     this.actors = actors;
     this.client = client;
-    return Promise.all(actions.map(msg => Promise.resolve(this.handleAction(msg)))).then(() => undefined);
+    return Promise.all(
+      actions.map(msg => {
+        const pending = Promise.resolve(this.handleAction(msg));
+        return msg.type === ClientAction.PICK_ITEM ? pending.then(onDrawComplete) : pending;
+      }),
+    ).then(() => undefined);
   }
 
   handleAction(msg: ClientActionMsg): void | Promise<void> {

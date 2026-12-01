@@ -41,6 +41,7 @@ interface ActionPayloads {
   [ClientAction.SET_ROTATION_STEP]: number;
 
   [ServerAction.CLOSED]: null;
+  [ServerAction.PERMISSION_DENIED]: string;
   [ServerAction.CURSORS]: CursorsPld;
   [ServerAction.SPAWN_ACTOR]: UnknownActorState;
   [ServerAction.SPAWN_PICKED_ACTOR]: SpawnPickedActorPld;

@@ -2,6 +2,7 @@ import axios from 'axios';
 import { ENDPOINT } from '../config';
 import { getAccessToken } from '../utils';
 
+import type { RoomPermissions } from '@tt/actions';
 import { ServerAction } from '@tt/actions';
 import { Channel } from '@tt/channel';
 import type { RoomPreviewDto, RoomDto } from '@tt/dto';
@@ -41,6 +42,13 @@ export const RoomService = {
       },
     });
     return response.data as RoomDto;
+  },
+
+  async updatePermissions(code: string, permissions: RoomPermissions): Promise<RoomPermissions> {
+    const response = await axios.patch(ENDPOINT + `rooms/${code}/permissions`, permissions, {
+      headers: { Authorization: `Bearer ${getAccessToken()}` },
+    });
+    return response.data as RoomPermissions;
   },
 
   async startRoom(code: string): Promise<string> {

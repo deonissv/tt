@@ -82,6 +82,7 @@ model RoomUser {
 }
 
 model Room {
+  permissions          Json                   @default("{}")
   roomId               Int                    @id @default(autoincrement())
   code                 String                 @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   type                 Int

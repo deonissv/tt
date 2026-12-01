@@ -9,7 +9,13 @@ import type { RoomsService } from './rooms.service';
 
 import type { Room } from '@prisma/client';
 import type { ClientActionMsg, CursorsPld, DownloadProgressPld, MSG, ServerActionMsg } from '@tt/actions';
-import { ClientAction, ServerAction } from '@tt/actions';
+import {
+  readRoomPermissions,
+  requiredRoomPermissions,
+  type RoomPermissions,
+  ClientAction,
+  ServerAction,
+} from '@tt/actions';
 import { Channel } from '@tt/channel';
 import type { SimulationState, SimulationStateSave } from '@tt/states';
 import { hasProperty, isObject } from '@tt/utils';
@@ -185,6 +191,15 @@ export class SimulationRoom {
    *
    * @param event - The WebSocket message event.
    */
+  setPermissions(permissions: RoomPermissions) {
+    this.room.permissions = permissions;
+    if (!permissions.move && this.simulation) {
+      for (const client of this.clients.values()) {
+        if (client.userId !== this.room.authorId) this.actionsHandler.releaseHeld(client, this.simulation.actors);
+      }
+    }
+  }
+
   private onMessage(event: WebSocket.MessageEvent, canClose: boolean) {
     if (this.closing) return;
     SimulationRoom.logger.debug(`Received message: ${JSON.stringify(event.data)}`);
@@ -212,10 +227,31 @@ export class SimulationRoom {
       }
     }
 
-    const pending = this.actionsHandler.handleActions(actions, this.simulation.actors, this.clients.get(event.target)!);
+    const client = this.clients.get(event.target);
+    if (!client) return;
+    if (client.userId !== this.room.authorId) {
+      const permissions = readRoomPermissions(this.room.permissions);
+      let denied = false;
+      actions = actions.filter(action => {
+        const allowed = requiredRoomPermissions(action.type).every(key => permissions[key]);
+        if (!allowed) denied = true;
+        return allowed;
+      });
+      if (denied)
+        Channel.send(event.target, [
+          { type: ServerAction.PERMISSION_DENIED, payload: 'The room owner has disabled this action.' },
+        ]);
+    }
+    const pending = this.actionsHandler.handleActions(actions, this.simulation.actors, client, () => {
+      if (client.userId !== this.room.authorId && !readRoomPermissions(this.room.permissions).move) {
+        this.actionsHandler.releaseHeld(client, this.simulation.actors);
+      }
+    });
     this.pendingActions.add(pending);
     void pending.then(
-      () => this.pendingActions.delete(pending),
+      () => {
+        this.pendingActions.delete(pending);
+      },
       error => {
         this.pendingActions.delete(pending);
         SimulationRoom.logger.error(error);

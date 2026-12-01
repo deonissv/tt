@@ -1,3 +1,6 @@
+import { readRoomPermissions } from '@tt/actions';
+import { RoomRegistry } from './room-registry';
+import type { SimulationRoom } from './simulation-room';
 import type { INestApplication } from '@nestjs/common';
 import { HttpStatus } from '@nestjs/common';
 import type { Room } from '@prisma/client';
@@ -6,7 +9,7 @@ import type { SimulationStateSave } from '@tt/states';
 import type { Server } from 'net';
 import request from 'supertest';
 import type { MockInstance } from 'vitest';
-import { authMockAdmin, authMockAdminToken, authMockUserToken } from '../../test/authMock';
+import { authMockAdmin, authMockAdminToken, authMockUser, authMockUserToken } from '../../test/authMock';
 import { useApp } from '../../test/useApp';
 import { useDatabaseMock } from '../../test/useDatabaseMock';
 import type { PrismaService } from '../prisma/prisma.service';
@@ -359,6 +362,88 @@ describe('Rooms', () => {
 
       expect(response.status).toBe(HttpStatus.FORBIDDEN);
       expect(response.body).toMatchObject({ message: 'Cannot delete the room' });
+    });
+  });
+
+  describe('PATCH /rooms/:code/permissions', () => {
+    async function createPermissionRoom() {
+      await prismaService.user.create({ data: authMockAdmin });
+      await prismaService.user.create({ data: authMockUser });
+      return prismaService.room.create({ data: { authorId: authMockUser.userId, type: 1 } });
+    }
+
+    it('lets the owner persist settings and applies them to a live room', async () => {
+      const room = await createPermissionRoom();
+      const policy = { ...readRoomPermissions({}), flip: false, draw: false };
+      const setPermissions = vi.fn();
+      const registry = app.get(RoomRegistry);
+      registry.set({ room, setPermissions } as unknown as SimulationRoom);
+      try {
+        const response = await request(app.getHttpServer())
+          .patch(`/rooms/${room.code}/permissions`)
+          .set('Authorization', `Bearer ${authMockUserToken}`)
+          .send(policy);
+        expect(response.status).toBe(200);
+        expect(response.body).toEqual(policy);
+        expect(setPermissions).toHaveBeenCalledWith(policy);
+        expect((await prismaService.room.findUniqueOrThrow({ where: { code: room.code } })).permissions).toEqual(
+          policy,
+        );
+        const loaded = await request(app.getHttpServer())
+          .get(`/rooms/${room.code}`)
+          .set('Authorization', `Bearer ${authMockUserToken}`);
+        expect(loaded.body).toMatchObject({ permissions: policy });
+      } finally {
+        registry.delete(room.code);
+      }
+    });
+
+    it('refuses changes by an administrator who does not own the room', async () => {
+      const room = await createPermissionRoom();
+      const response = await request(app.getHttpServer())
+        .patch(`/rooms/${room.code}/permissions`)
+        .set('Authorization', `Bearer ${authMockAdminToken}`)
+        .send(readRoomPermissions({}));
+      expect(response.status).toBe(403);
+      expect((await prismaService.room.findUniqueOrThrow({ where: { code: room.code } })).permissions).toEqual({});
+    });
+
+    it.each([{ flip: 'false' }, { flip: null }, { flip: 0 }, { unexpected: true }])(
+      'rejects invalid permission payload %j',
+      async invalid => {
+        const room = await createPermissionRoom();
+        const response = await request(app.getHttpServer())
+          .patch(`/rooms/${room.code}/permissions`)
+          .set('Authorization', `Bearer ${authMockUserToken}`)
+          .send({ ...readRoomPermissions({}), ...invalid });
+        expect(response.status).toBe(400);
+      },
+    );
+
+    it('rejects missing permissions', async () => {
+      const room = await createPermissionRoom();
+      const response = await request(app.getHttpServer())
+        .patch(`/rooms/${room.code}/permissions`)
+        .set('Authorization', `Bearer ${authMockUserToken}`)
+        .send({ flip: false });
+      expect(response.status).toBe(400);
+    });
+
+    it('requires authentication', async () => {
+      const room = await createPermissionRoom();
+      const response = await request(app.getHttpServer())
+        .patch(`/rooms/${room.code}/permissions`)
+        .send(readRoomPermissions({}));
+      expect(response.status).toBe(401);
+    });
+
+    it('returns 404 for a missing room', async () => {
+      await createPermissionRoom();
+      const response = await request(app.getHttpServer())
+        .patch('/rooms/00000000-0000-0000-0000-000000000000/permissions')
+        .set('Authorization', `Bearer ${authMockUserToken}`)
+        .send(readRoomPermissions({}));
+      expect(response.status).toBe(404);
     });
   });
 

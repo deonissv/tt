@@ -1,11 +1,12 @@
-import { Slider } from '@components';
+import { RoomPermissionsPanel } from './RoomPermissionsPanel';
+import { Slider } from '../Slider';
 import ExitToApp from '@mui/icons-material/ExitToApp';
 import RoomPreferencesIcon from '@mui/icons-material/RoomPreferences';
 import { AuthService } from '@services';
 import { PICK_HIGHT, ROTATION_STEP } from '@tt/actors';
 import type { RoomDto } from '@tt/dto';
 import { radToDeg } from '@tt/utils';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 export interface HUDProps {
@@ -17,12 +18,17 @@ export interface HUDProps {
 
 export const HUD: React.FC<HUDProps> = ({ onCloseRoom, room, onSetPickHeight, onSetRotateStep }): React.ReactNode => {
   const navigate = useNavigate();
+  const menu = useRef<HTMLDialogElement>(null);
   const [simOptions, setSimOptions] = useState(false);
+  useEffect(() => {
+    if (simOptions) menu.current?.showModal();
+  }, [simOptions]);
+
   const [pickHeight, setPickHeight] = useState(PICK_HIGHT);
   const [rotateStep, setRotateStep] = useState(radToDeg(ROTATION_STEP));
 
   const showStopRoom = useMemo(() => {
-    return AuthService.getJWT()!.sub === room?.authorId;
+    return !!room && AuthService.getJWT()?.sub === room.authorId;
   }, [room]);
 
   const toggleOptions = useCallback(() => {
@@ -59,24 +65,45 @@ export const HUD: React.FC<HUDProps> = ({ onCloseRoom, room, onSetPickHeight, on
 
   return (
     <>
-      <span onClick={toggleOptions}>
-        <RoomPreferencesIcon
-          className="z-20 fixed right-5 top-5 text-white rounded-lg cursor-pointer outline outline-2 outline-offset-2 outline-transparent  hover:outline-white"
-          fontSize="large"
-        />
-      </span>
-      <span onClick={onLeaveRoom}>
-        <ExitToApp
-          className="z-20 fixed left-5 top-5 text-white rounded-lg cursor-pointer outline outline-2 outline-offset-2 outline-transparent  hover:outline-white"
-          fontSize="large"
-        />
-      </span>
+      <button
+        type="button"
+        aria-label="Open room menu"
+        onClick={toggleOptions}
+        className="z-20 fixed right-5 top-5 text-white rounded-lg outline outline-2 outline-offset-2 outline-transparent hover:outline-white focus-visible:outline-white"
+      >
+        <RoomPreferencesIcon fontSize="large" />
+      </button>
+      <button
+        type="button"
+        aria-label="Leave room"
+        onClick={onLeaveRoom}
+        className="z-20 fixed left-5 top-5 text-white rounded-lg outline outline-2 outline-offset-2 outline-transparent hover:outline-white focus-visible:outline-white"
+      >
+        <ExitToApp fontSize="large" />
+      </button>
       {simOptions && (
-        <div
-          className="z-20 absolute top-0 left-0 w-full h-full flex justify-center content-center flex-wrap"
+        <dialog
+          ref={menu}
+          aria-label="Room menu"
+          onCancel={() => setSimOptions(false)}
+          className="z-20 fixed m-0 top-0 left-0 w-full max-w-none h-full max-h-none bg-transparent text-inherit open:flex justify-center items-center"
           onClick={onBgClick}
         >
-          <div className="z-20 w-[500px] bg-light-blue">
+          <div
+            className="z-20 w-[500px] max-w-[95vw] max-h-[90vh] overflow-y-auto bg-light-blue"
+            onKeyDown={event => {
+              if (event.key === 'Escape') setSimOptions(false);
+            }}
+          >
+            <button
+              type="button"
+              className="float-right p-3"
+              onClick={toggleOptions}
+              autoFocus
+              aria-label="Close room menu"
+            >
+              Close
+            </button>
             <h4 className="text-center !text-2xl !font-bold mb-6">Room menu</h4>
             <div className="w-full mb-5 p-3">
               <Slider
@@ -96,6 +123,7 @@ export const HUD: React.FC<HUDProps> = ({ onCloseRoom, room, onSetPickHeight, on
                 onChange={onSetRotateStepChange}
               />
             </div>
+            {showStopRoom && room && <RoomPermissionsPanel room={room} />}
             {showStopRoom && (
               <button
                 className="relative bottom-0 w-full bg-accent text-black hover:font-bold text-lg uppercase font-bold py-5 transition duration-300 ease-in-out shadow-md hover:shadow-xl"
@@ -105,7 +133,7 @@ export const HUD: React.FC<HUDProps> = ({ onCloseRoom, room, onSetPickHeight, on
               </button>
             )}
           </div>
-        </div>
+        </dialog>
       )}
     </>
   );

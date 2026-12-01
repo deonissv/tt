@@ -1,7 +1,11 @@
+import type { RoomPermissions } from '@tt/actions';
 import { ApiProperty } from '@nestjs/swagger';
 import { IsNumber, IsString } from 'class-validator';
 
 export class RoomDto {
+  @ApiProperty()
+  permissions: RoomPermissions;
+
   @ApiProperty()
   @IsString()
   code: string;

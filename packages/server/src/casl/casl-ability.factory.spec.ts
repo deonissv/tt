@@ -193,6 +193,7 @@ describe('CaslAbilityFactory', () => {
       });
       it('should allow deleting own Room', () => {
         const room: Room = {
+          permissions: {},
           roomId: 1,
           code: 'code',
           authorId: user.userId,
@@ -206,6 +207,7 @@ describe('CaslAbilityFactory', () => {
       });
       it('should allow deleting not own Room', () => {
         const room: Room = {
+          permissions: {},
           roomId: 1,
           code: 'code',
           authorId: user.userId + 9,

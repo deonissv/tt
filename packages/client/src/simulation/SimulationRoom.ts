@@ -65,6 +65,7 @@ export class SimulationRoom {
     setDownloadProgress: Dispatch<SetStateAction<Tuple<number, 2> | null>>,
     onRoomClosed: () => void,
     signal?: AbortSignal,
+    onPermissionDenied?: (message: string) => void,
   ): Promise<[SimulationRoom, DownloadProgressPld]> {
     const [ws, simState] = await RoomService.connect(roomId, setDownloadProgress);
     if (signal?.aborted) {
@@ -76,6 +77,7 @@ export class SimulationRoom {
     let sim: Simulation | null = null;
     const buffer: ActionMsg[] = [];
 
+    let lastDenial = 0;
     const handleActtion = (action: ActionMsg) => {
       if (sim == null) {
         buffer.push(action);
@@ -83,6 +85,13 @@ export class SimulationRoom {
       }
 
       switch (action.type) {
+        case ServerAction.PERMISSION_DENIED: {
+          if (Date.now() - lastDenial > 2000) {
+            onPermissionDenied?.(action.payload);
+            lastDenial = Date.now();
+          }
+          break;
+        }
         case ServerAction.CURSORS: {
           setCursors(_ => ({ ...action.payload }));
           break;

@@ -14,3 +14,5 @@ export type {
   RotateClientActorPld,
   SpawnPickedActorPld,
 } from './payloads';
+
+export * from './room-permissions';
