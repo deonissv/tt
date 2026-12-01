@@ -58,7 +58,8 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
     this.body.shape!.material.restitution = 1;
     this.body.shape!.material.friction = 1;
 
-    this._scene.onAfterPhysicsObservable.add(() => this.updateTransformTarget());
+    const transformObserver = this._scene.onAfterPhysicsObservable.add(() => this.updateTransformTarget());
+    this.onDisposeObservable.addOnce(() => this._scene.onAfterPhysicsObservable.remove(transformObserver));
     this.body.setCollisionCallbackEnabled(true);
     this.body.disablePreStep = false;
     this._setTransformations(state.transformation);

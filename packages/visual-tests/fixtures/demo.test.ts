@@ -52,10 +52,10 @@ it('preserves the original scene placement for the reviewed static screenshots',
   ]);
 });
 
-it('preserves the explicit safe spawn height of a one-card deck', () => {
+it('preserves the explicit safe spawn height of a two-card deck', () => {
   const fixture = buildDemoFixture('http://web:8080', 'depleting-containers', ['fb31d5']);
   const deck = fixture.actorStates![0] as DeckState;
-  expect(deck.cards).toHaveLength(1);
+  expect(deck.cards).toHaveLength(2);
   expect(deck.transformation!.position![1]).toBe(1);
 });
 

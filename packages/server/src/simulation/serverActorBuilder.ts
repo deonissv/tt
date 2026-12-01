@@ -1,4 +1,5 @@
 import { ActorBuilder } from '@tt/simulation';
+import { normalizeDeck } from './behaviors/card-deck';
 import type {
   ActorState,
   BagState,
@@ -55,6 +56,11 @@ export class ServerActorBuilderFactory extends ActorBuilder {
       case ActorType.CARD:
         return await this.buildCard(actorState);
       case ActorType.DECK:
+        if (actorState.cards.length === 0) return null;
+        if (actorState.cards.length === 1) {
+          const deck = await this.buildDeck(actorState);
+          return deck ? normalizeDeck(deck) : null;
+        }
         return await this.buildDeck(actorState);
       case ActorType.DIE4:
         return await this.buildDie4(actorState);

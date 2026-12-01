@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { SimulationStateSave, UnknownActorState } from '@tt/states';
+import { ActorType, type SimulationStateSave, type UnknownActorState } from '@tt/states';
 import { Simulation } from './simulation';
 
 @Injectable()
@@ -27,7 +27,7 @@ export class SimulationFactory {
       (stateSave?.actorStates ?? []).map(async actorState => {
         try {
           const actor = await Simulation.actorFromState(actorState);
-          if (actor) {
+          if (actor || (actorState.type === ActorType.DECK && actorState.cards.length === 0)) {
             onSucceed?.(actorState);
           } else {
             onFailed?.(actorState);

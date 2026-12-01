@@ -320,7 +320,7 @@ describe('handleAction', () => {
       expect((sim.actors[0] as TileStack).size).toBe(2);
     });
 
-    it('should sparn card object', async () => {
+    it('replaces a two-card deck with the drawn card and its remainder', async () => {
       vi.spyOn(ServerActorBuilder, 'buildCard').mockImplementation(() => {
         return Promise.resolve(
           new Card(
@@ -386,7 +386,8 @@ describe('handleAction', () => {
 
       await wait(500);
       expect(sim.actors.length).toBe(2);
-      expect((sim.actors[0] as Deck).size).toBe(1);
+      expect(sim.actors.every(actor => actor instanceof Card)).toBe(true);
+      expect(new Set(sim.actors.map(actor => actor.guid)).size).toBe(2);
 
       const state = sim.toState();
       expect(state.actorStates!.length).toBe(2);

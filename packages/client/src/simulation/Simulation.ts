@@ -39,7 +39,12 @@ export class Simulation extends SimulationBase {
   private _pickedActor: ClientBase | null = null;
   private _pendingSpawns = new Map<
     string,
-    { bagContents?: UnknownActorState[]; cardGrid?: CardGrid; rotation?: Tuple<number, 3> }
+    {
+      bagContents?: UnknownActorState[];
+      cardGrid?: CardGrid;
+      deck?: { grid: CardGrid; size: number; cards: CardState[] };
+      rotation?: Tuple<number, 3>;
+    }
   >();
   private _cursorPos: [number, number] = [0, 0];
   cbs: SimulationCallbacks;
@@ -298,7 +303,12 @@ export class Simulation extends SimulationBase {
   }
 
   private async _spawnActor(state: UnknownActorState, picked: boolean) {
-    const token: { bagContents?: UnknownActorState[]; cardGrid?: CardGrid; rotation?: Tuple<number, 3> } = {};
+    const token: {
+      bagContents?: UnknownActorState[];
+      cardGrid?: CardGrid;
+      deck?: { grid: CardGrid; size: number; cards: CardState[] };
+      rotation?: Tuple<number, 3>;
+    } = {};
     this._pendingSpawns.set(state.guid, token);
     try {
       const actor = await ClientActorBuilder.build(state);
@@ -306,6 +316,8 @@ export class Simulation extends SimulationBase {
         actor?.dispose();
         return;
       }
+      if (actor instanceof Deck && token.deck)
+        await actor.rerenderDeck(token.deck.grid, token.deck.size, token.deck.cards);
       if (actor instanceof Bag && token.bagContents) actor.rerenderBag(token.bagContents);
       if (actor && token.rotation) actor.rotation = Vector3.FromArray(token.rotation);
       if (actor instanceof Card && token.cardGrid) await actor.rerenderCard(token.cardGrid);
@@ -329,6 +341,8 @@ export class Simulation extends SimulationBase {
   }
 
   handleDeckRerender(guid: string, grid: CardGrid, size: number, cards: CardState[]) {
+    const pending = this._pendingSpawns.get(guid);
+    if (pending) pending.deck = { grid, size, cards };
     const actor = this.actors.find(a => a.guid === guid);
     if (actor instanceof Deck) void actor.rerenderDeck(grid, size, cards);
   }

@@ -6,6 +6,7 @@ import { Capability } from '@tt/rules';
 import { can } from './actor-rules';
 import type { Client } from '../rooms/client';
 import type { ServerBase } from './actors';
+import { returnCards } from './behaviors/card-deck';
 
 export class ActionHandler {
   actors: ServerBase[] = [];
@@ -55,7 +56,7 @@ export class ActionHandler {
   }
 
   async handlePickItem(guid: string): Promise<void> {
-    const actor = this.actors.find(actor => actor.guid === guid);
+    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
     if (!actor || !can(actor, Capability.Container, { code: this.client.code })) return;
     try {
       await actor.pickItem(this.client.code, this.client.pickHeight);
@@ -65,14 +66,17 @@ export class ActionHandler {
   }
 
   handlePickActor(guid: string) {
-    const actor = this.actors.find(actor => actor.guid === guid);
-    if (actor && can(actor, Capability.Pickable, { code: this.client.code }))
+    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
+    if (actor?.picked === null && can(actor, Capability.Pickable, { code: this.client.code }))
       actor.pick(this.client.code, this.client.pickHeight);
   }
 
   handleReleaseActor(guid: string) {
-    const actor = this.actors.find(a => a.guid === guid);
-    if (actor?.picked === this.client.code) actor.release();
+    const actor = this.actors.find(a => a.guid === guid && !a.isDisposed());
+    if (actor?.picked === this.client.code) {
+      actor.release();
+      returnCards(actor);
+    }
   }
 
   releaseHeld(client: Client, actors: ServerBase[]): void {
@@ -82,31 +86,31 @@ export class ActionHandler {
   }
 
   handleMoveActor(guid: string, position: Tuple<number, 2>) {
-    const actor = this.actors.find(a => a.guid === guid);
+    const actor = this.actors.find(a => a.guid === guid && !a.isDisposed());
     if (actor?.picked === this.client.code) actor.move(...position);
   }
   handleRoll(guid: string) {
-    const actor = this.actors.find(actor => actor.guid === guid);
+    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
     if (actor && can(actor, Capability.Rollable, { code: this.client.code })) actor.roll();
   }
 
   handleShuffle(guid: string) {
-    const actor = this.actors.find(actor => actor.guid === guid);
+    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
     if (actor && can(actor, Capability.Shuffleable, { code: this.client.code })) actor.shuffle();
   }
 
   handleFlip(guid: string) {
-    const actor = this.actors.find(actor => actor.guid === guid);
+    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
     if (actor && can(actor, Capability.Flippable, { code: this.client.code })) actor.flip();
   }
 
   handleRotateCW(guid: string) {
-    const actor = this.actors.find(actor => actor.guid === guid);
+    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
     if (actor && can(actor, Capability.Rotatable, { code: this.client.code })) actor.rotateCW(this.client.rotationStep);
   }
 
   handleRotateCCW(guid: string) {
-    const actor = this.actors.find(actor => actor.guid === guid);
+    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
     if (actor && can(actor, Capability.Rotatable, { code: this.client.code }))
       actor.rotateCCW(this.client.rotationStep);
   }

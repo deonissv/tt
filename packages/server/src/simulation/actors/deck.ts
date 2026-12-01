@@ -4,6 +4,7 @@ import { containerSize } from '@tt/rules';
 import type { DeckState } from '@tt/states';
 import { shuffle as shuffleItems } from '@tt/utils';
 import { releaseSlot, reserveSlot, restoreSlot, spawnDrawnItem } from '../behaviors/container';
+import { normalizeDeck } from '../behaviors/card-deck';
 import { AssetsManager } from './assets-manager';
 import { ServerBase } from './serverBase';
 
@@ -30,7 +31,7 @@ export class Deck extends ServerBase<DeckState> {
 
   async pickItem(clientId: string, pickHeight: number): Promise<ServerBase | null> {
     const state = this.toState();
-    if (state.cards.length < 1) return null;
+    if (this.isDisposed() || state.cards.length < 1) return null;
     const up = Vector3.TransformNormal(Axis.Y, this.model.getWorldMatrix()).normalize();
     const faceUp = Vector3.Dot(up, Axis.Y) > 0;
     const child = structuredClone(faceUp ? state.cards.at(-1)! : state.cards.at(0)!);
@@ -47,6 +48,7 @@ export class Deck extends ServerBase<DeckState> {
       });
     } finally {
       releaseSlot(this, slot);
+      normalizeDeck(this);
     }
   }
 

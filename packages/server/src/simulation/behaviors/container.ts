@@ -15,6 +15,10 @@ interface ReservedSlot {
 // share GUIDs, so identify reservations by slot rather than item identity.
 const reservations = new WeakMap<ServerBase, ReservationBatch>();
 
+export function hasPendingDraws(actor: ServerBase): boolean {
+  return reservations.has(actor);
+}
+
 export function reserveSlot(actor: ServerBase, size: number, fromEnd: boolean): ReservedSlot {
   let batch = reservations.get(actor);
   if (!batch) {

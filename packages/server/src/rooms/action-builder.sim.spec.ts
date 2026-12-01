@@ -136,14 +136,9 @@ describe('getSimActions', () => {
     expect(spawnAction.payload.transformation!.position![2]).toBeCloseTo(0);
   });
 
-  it('returns RERENDER_DECK', async () => {
-    vi.spyOn(ServerActorBuilder, 'buildCard').mockImplementation(() => {
-      return Promise.resolve(
-        new Card(
-          { guid: 'card', name: 'card', type: ActorType.CARD, faceURL: '', backURL: '', rows: 1, cols: 1, sequence: 0 },
-          new Mesh('card'),
-        ),
-      );
+  it('broadcasts deck removal and both cards when drawing from a two-card deck', async () => {
+    vi.spyOn(ServerActorBuilder, 'buildCard').mockImplementation(state => {
+      return Promise.resolve(new Card(state, new Mesh('card')));
     });
 
     sim = getPhSim();
@@ -193,7 +188,9 @@ describe('getSimActions', () => {
     const state = sim.toState();
     const actions = actionBuilder.getSimActions(state);
 
-    const renderActior = actions.find(action => action.type === ServerAction.RERENDER_DECK);
-    expect(renderActior).toBeDefined();
+    expect(actions).toContainEqual({ type: ServerAction.REMOVE_ACTOR, payload: 'deck' });
+    expect(actions.filter(action => action.type === ServerAction.SPAWN_ACTOR)).toHaveLength(1);
+    expect(actions.filter(action => action.type === ServerAction.SPAWN_PICKED_ACTOR)).toHaveLength(1);
+    expect(actions.some(action => action.type === ServerAction.RERENDER_DECK)).toBe(false);
   });
 });

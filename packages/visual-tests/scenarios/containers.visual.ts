@@ -471,13 +471,12 @@ test.describe(() => {
       const server = await captureRoom(room);
       expect(connection.connectionCount, 'an empty deck must not reconnect').toBe(1);
       expect(server.downloadProgress).toMatchObject({ failed: 0, succeeded: 1, total: 1 });
-      expect(server.state.actorStates).toHaveLength(1);
-      expect(server.state.actorStates?.find(actor => actor.guid === 'fb31d5')).toMatchObject({ cards: [] });
+      expect(server.state.actorStates).toHaveLength(0);
     },
   );
 });
 
-for (const actor of [bag, deck, tileStack]) {
+for (const actor of [bag, tileStack]) {
   test.describe(() => {
     test.use({ actorGuids: [actor.guid], fixtureVariant: 'depleting-containers' });
     test(

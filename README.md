@@ -64,6 +64,14 @@ The visual regression stack uses a separate Compose project.
 - Key **Q** to rotate object counter clockwise (while picked)
 - Key **F** to flip object (while picked)
 
+Drop a held card onto another card or deck to return it. Drop a held deck onto
+another card or deck to combine them. The destination must be unlocked and not
+held by another player. Dropping onto clear table space leaves the object loose.
+
+Drawing from a two-card deck leaves two separate cards. Empty decks disappear;
+empty bags remain available as containers. These deck rules also apply when
+loading a saved room. Card order follows [Tabletop Simulator's container behavior](https://api.tabletopsimulator.com/object/#putobject).
+
 # Games examples are located in /static folder
 
 - **castles** - Castles of Burgundy
