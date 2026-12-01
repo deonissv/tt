@@ -8,7 +8,12 @@ export default defineConfig(({ mode, isPreview }) => {
   const isProduction = mode === 'production';
 
   return {
-    plugins: [react(), tsconfigPaths()],
+    plugins: [
+      react(),
+      tsconfigPaths({
+        projects: [path.resolve(__dirname, 'tsconfig.app.json'), path.resolve(__dirname, '../../tsconfig.base.json')],
+      }),
+    ],
     envDir: path.resolve(__dirname, '..', '..'),
     publicDir: !isProduction || isPreview ? path.resolve(__dirname, '..', '..', 'assets') : false,
     build: {

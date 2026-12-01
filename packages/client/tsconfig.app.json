@@ -26,12 +26,11 @@
     "skipDefaultLibCheck": true,
 
     "outDir": "./dist",
-    "baseUrl": "../",
     "rootDir": "../../",
     "paths": {
-      "@tt/*": ["../libs/*/src/index"],
-      "@components": [ "client/src/components/index"],
-      "@services": [ "client/src/services/index" ],
+      "@tt/*": ["../../libs/*/src/index"],
+      "@components": [ "./src/components/index"],
+      "@services": [ "./src/services/index" ],
     }
   },
   "include": ["./src/**/*"],
