@@ -1,8 +1,16 @@
+import { Logger } from '@nestjs/common';
 import { ClientAction } from '@tt/actions';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import type { MockInstance } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseClientActions } from './action-validation';
 
 describe('parseClientActions', () => {
+  let warn: MockInstance<Logger['warn']>;
+
+  beforeEach(() => {
+    warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -36,6 +44,66 @@ describe('parseClientActions', () => {
     expect(run([Infinity, 1])).toEqual([]);
   });
 
+  it.each([undefined, null, false, 1, 'move', {}, { guid: 'box' }])('rejects malformed move payload %j', payload => {
+    expect(parseClientActions([{ type: ClientAction.MOVE_ACTOR, payload }])).toEqual([]);
+  });
+
+  it.each([undefined, null, false, 1, '', 'g'.repeat(65), ['box'], { length: 1 }])(
+    'rejects move guid %j with otherwise valid coordinates',
+    guid => {
+      expect(parseClientActions([{ type: ClientAction.MOVE_ACTOR, payload: { guid, position: [1, 2] } }])).toEqual([]);
+    },
+  );
+
+  describe.each([ClientAction.CURSOR, ClientAction.MOVE_ACTOR])('%s coordinates', type => {
+    const action = (position: unknown) => ({
+      type,
+      payload: type === ClientAction.CURSOR ? position : { guid: 'box', position },
+    });
+
+    it.each(
+      [
+        undefined,
+        null,
+        '12',
+        { 0: 1, 1: 2, length: 2 },
+        [],
+        [1],
+        [1, 2, 3],
+        [NaN, 1],
+        [1, NaN],
+        [Infinity, 1],
+        [1, -Infinity],
+        ['1', 2],
+        [1, '2'],
+        [true, 2],
+        [1, null],
+      ].map(position => ({ position })),
+    )('rejects $position', ({ position }) => {
+      expect(parseClientActions([action(position)])).toEqual([]);
+    });
+
+    it('preserves zero and negative coordinates without changing the input', () => {
+      const input = action([0, -2.5]);
+      expect(parseClientActions([input])).toEqual([input]);
+      expect(input).toEqual(action([0, -2.5]));
+    });
+  });
+
+  describe.each([ClientAction.SET_PICK_HEIGHT, ClientAction.SET_ROTATION_STEP])('%s payload', type => {
+    it.each([undefined, null, false, '1', NaN, Infinity, -Infinity, [], {}])('rejects %j', payload => {
+      expect(parseClientActions([{ type, payload }])).toEqual([]);
+    });
+
+    it.each([0, 0.5])('preserves the valid value %s', payload => {
+      expect(parseClientActions([{ type, payload }])).toEqual([{ type, payload }]);
+    });
+
+    it('clamps a negative value to zero', () => {
+      expect(parseClientActions([{ type, payload: -1 }])).toEqual([{ type, payload: 0 }]);
+    });
+  });
+
   it('clamps oversized move deltas', () => {
     const [msg] = parseClientActions([
       { type: ClientAction.MOVE_ACTOR, payload: { guid: 'b', position: [1000, -1000] } },
@@ -65,8 +133,63 @@ describe('parseClientActions', () => {
     expect(run('card')).toEqual([{ type: ClientAction.FLIP, payload: 'card' }]);
   });
 
+  describe.each([
+    ClientAction.PICK_ITEM,
+    ClientAction.PICK_ACTOR,
+    ClientAction.RELEASE_ACTOR,
+    ClientAction.ROLL,
+    ClientAction.SHUFFLE,
+    ClientAction.FLIP,
+    ClientAction.CW,
+    ClientAction.CCW,
+  ])('%s guid', type => {
+    it.each(['g', 'g'.repeat(64)])('accepts a guid at the length boundary', payload => {
+      expect(parseClientActions([{ type, payload }])).toEqual([{ type, payload }]);
+    });
+
+    it.each([undefined, null, false, 1, '', 'g'.repeat(65), ['box'], { length: 1 }])(
+      'rejects invalid guid %j',
+      payload => {
+        expect(parseClientActions([{ type, payload }])).toEqual([]);
+      },
+    );
+  });
+
+  it('accepts a move guid at the maximum length', () => {
+    const action = { type: ClientAction.MOVE_ACTOR, payload: { guid: 'g'.repeat(64), position: [1, 2] } };
+    expect(parseClientActions([action])).toEqual([action]);
+  });
+
+  it.each([undefined, null, false, 1, '', ['alice'], { length: 1 }])('rejects nickname %j', payload => {
+    expect(parseClientActions([{ type: ClientAction.NICKNAME, payload }])).toEqual([]);
+  });
+
+  it.each([undefined, false, 0, '', [], {}])('rejects a close action with payload %j', payload => {
+    expect(parseClientActions([{ type: ClientAction.CLOSE, payload }])).toEqual([]);
+  });
+
   it('drops unknown action types', () => {
     expect(parseClientActions([{ type: 'HACK', payload: { guid: 'b' } }])).toEqual([]);
+    expect(parseClientActions([{ type: 'HACK', payload: 'box' }])).toEqual([]);
+  });
+
+  it('keeps valid actions in order around rejected entries and reports the rejection count', () => {
+    const first = { type: ClientAction.PICK_ACTOR, payload: 'box' };
+    const second = { type: ClientAction.CURSOR, payload: [1, 2] };
+    expect(parseClientActions([null, first, { type: 'HACK', payload: 'box' }, second, 42])).toEqual([first, second]);
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Rejected 3 malformed client actions');
+  });
+
+  it('reports a single rejected action', () => {
+    expect(parseClientActions([{ type: ClientAction.FLIP, payload: '' }])).toEqual([]);
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Rejected 1 malformed client action');
+  });
+
+  it('does not warn for empty or valid batches', () => {
+    expect(parseClientActions([])).toEqual([]);
+    const action = { type: ClientAction.CLOSE, payload: null };
+    expect(parseClientActions([action])).toEqual([action]);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('truncates oversized batches', () => {
