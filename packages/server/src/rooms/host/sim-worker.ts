@@ -49,9 +49,14 @@ function handleCommand(command: SimRoomCommand): void {
     case 'client-message':
       host?.clientMessage(command.code, command.actions);
       break;
+    case 'progress-saved':
+      host?.progressSaved(command.success);
+      break;
     case 'close-room':
-      void host?.closeRoom();
-      host?.dispose();
+      host?.closeRoom();
+      break;
+    case 'resume-room':
+      host?.resumeRoom();
       break;
     case 'finalize-close':
       host?.finalizeClose();

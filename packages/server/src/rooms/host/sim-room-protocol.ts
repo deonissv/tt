@@ -31,7 +31,9 @@ export type SimRoomCommand =
   | { kind: 'client-left'; code: string }
   | { kind: 'client-message'; code: string; actions: ClientActionMsg[] }
   | { kind: 'close-room' }
-  | { kind: 'finalize-close' };
+  | { kind: 'resume-room' }
+  | { kind: 'finalize-close' }
+  | { kind: 'progress-saved'; success: boolean };
 
 /**
  * Host → main thread requests. `state` payloads are raw sim saves — the main
@@ -41,6 +43,7 @@ export type SimRoomRequest =
   | { kind: 'ready' }
   | { kind: 'initialized' }
   | { kind: 'init-failed'; message: string }
+  | { kind: 'host-failed'; message: string }
   | { kind: 'close-failed'; message: string }
   | { kind: 'state'; target: string | null; state: SimulationStateSave; progress: DownloadProgressPld }
   | { kind: 'broadcast'; msgs: MSG }

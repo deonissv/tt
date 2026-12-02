@@ -20,8 +20,6 @@ export class ActionBuilder {
   prevCursors: string | null = null;
   prevSimState: SimulationStateSave | null = null;
   private prevObservedSimState: string | null = null;
-  /** Whether the last getSimActions call saw a state unlike the previous tick. */
-  lastObservedChanged = false;
   sim: { actors: readonly Pick<ServerBase, 'guid' | 'picked'>[] };
 
   getActions(cursors: CursorsPld, simState: SimulationStateSave): ServerActionMsg[] | null {
@@ -51,10 +49,13 @@ export class ActionBuilder {
   }
 
   getSimActions(simState: SimulationStateSave, guidFilter?: ReadonlySet<string>): ServerActionMsg[] {
-    const observedState = JSON.stringify(simState);
-    this.lastObservedChanged = observedState !== this.prevObservedSimState;
-    if (observedState === this.prevObservedSimState) return [];
-    this.prevObservedSimState = observedState;
+    // Journal callers supply only changed actors. The full-snapshot entry
+    // point remains available to callers without a journal.
+    if (!guidFilter) {
+      const observedState = JSON.stringify(simState);
+      if (observedState === this.prevObservedSimState) return [];
+      this.prevObservedSimState = observedState;
+    }
 
     if (!this.prevSimState) {
       this.prevSimState = structuredClone(simState);
@@ -72,8 +73,7 @@ export class ActionBuilder {
   }
 
   private advanceDeliveredState(prevState: SimulationStateSave, actions: ServerActionMsg[]): SimulationStateSave {
-    const next = structuredClone(prevState);
-    next.actorStates ??= [];
+    const next = { ...prevState, actorStates: [...(prevState.actorStates ?? [])] };
 
     for (const action of actions) {
       switch (action.type) {
@@ -119,7 +119,9 @@ export class ActionBuilder {
 
   private deliveredActor(state: SimulationStateSave, guid: string): UnknownActorState {
     const actors = (state.actorStates ??= []);
-    let actor = actors.find(actorState => actorState.guid === guid);
+    const index = actors.findIndex(actorState => actorState.guid === guid);
+    let actor = index < 0 ? undefined : { ...actors[index] };
+    if (index >= 0) actors[index] = actor!;
     if (!actor) {
       actor = { guid } as UnknownActorState;
       actors.push(actor);
@@ -139,22 +141,12 @@ export class ActionBuilder {
 
     const actors = this.sim.actors;
 
-    const guids = new Set([
-      ...prevActorStates.map(actorState => actorState.guid),
-      ...actorStates.map(actorState => actorState.guid),
-    ]);
-    if (guidFilter) {
-      // A GUID is re-diffed when the behavior journal marked it OR its live
-      // state diverged from the last delivered snapshot: sub-threshold settle
-      // motion and writes outside the journal then keep flowing to clients
-      // exactly like the always-diffing loop.
-      const delivered = new Map(prevActorStates.map(actorState => [actorState.guid, JSON.stringify(actorState)]));
-      for (const guid of guids) {
-        const actorState = actorStates.find(actorState => actorState.guid === guid);
-        const diverged = actorState !== undefined && delivered.get(guid) !== JSON.stringify(actorState);
-        if (!guidFilter.has(guid) && !diverged) guids.delete(guid);
-      }
-    }
+    const guids =
+      guidFilter ??
+      new Set([
+        ...prevActorStates.map(actorState => actorState.guid),
+        ...actorStates.map(actorState => actorState.guid),
+      ]);
 
     guids.forEach(guid => {
       const actorState = state.actorStates?.find(actorState => actorState.guid === guid);

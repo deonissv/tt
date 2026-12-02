@@ -21,20 +21,31 @@ serializable boundary (actor-architecture phase-2; constraints C2/C7 in
 - `in-process-sim-room-handle.ts` / `worker-sim-room-handle.ts` —
   main-thread handles with one interface (`SimRoomHandle`): commands in,
   requests out via `onRequest`.
-- `../simulation/change-journal.ts` usage: `libs/simulation` puts an
-  `ActorChangeJournal` on every scene; behavior functions (transform,
-  roll, container) mark written GUIDs. The tick/save loops re-diff only
-  marked GUIDs plus physically active bodies (one trailing update after
-  rest) — at rest nothing is serialized.
+- `libs/simulation/src/lib/change-journal.ts` puts an `ActorChangeJournal`
+  on every scene. Actor creation, removal, state updates, and behavior
+  writes mark GUIDs. Ticks serialize only marked actors and physically
+  active bodies, with one trailing update after rest. A periodic save
+  snapshots the room only when it changed; idle ticks and saves do not
+  serialize actors. The delivered pose remains the baseline so tiny
+  movements accumulate until they reach protocol precision.
 
 ## Consequences
 
 - `SimulationRoom` (parent dir) is a transport facade only: its WebSocket
   server, client identity map, empty-room timeout, and URL patching of
   `STATE` payloads. Persistence and close run in a request queue so the
-  sockets never close before the final save is issued.
+  sockets never close before the final save succeeds. Live state, broadcasts,
+  and per-client messages bypass that queue.
 - The worker thread inherits `process.env`; each thread initializes its
   own Havok instance and asset cache (`execArgv` is cleared — the worker
   bundle is self-contained).
+- Progress saves allow one request in flight. A `progress-saved` command
+  advances the baseline only on success; failures retry on the next save
+  interval, including in idle rooms. Changes during a pending save remain dirty.
 - RoomsService.saveRoomState takes the save content explicitly; the host
   produces it on close.
+- A failed final save or action drain resumes the host's sync/save timers
+  before the facade accepts more actions. Shutdown can then be retried.
+- Worker startup errors and unexpected exits close the room's sockets and
+  remove it from the room registry. The last durable save remains available
+  for resumption; unsaved state cannot be recovered from a dead worker.

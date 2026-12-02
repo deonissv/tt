@@ -42,6 +42,7 @@ export class SimulationRoom {
   closeTimeout: NodeJS.Timeout | undefined;
 
   private closing = false;
+  private disposed = false;
 
   get isClosing(): boolean {
     return this.closing;
@@ -73,7 +74,12 @@ export class SimulationRoom {
    */
   async init(simSave?: SimulationStateSave, gameId?: number, gameVersion?: number): Promise<void> {
     SimulationRoom.logger.log(`Room ${this.room.roomId} initializing...`);
-    await this.handle.init({ kind: 'init', simSave, gameId, gameVersion });
+    try {
+      await this.handle.init({ kind: 'init', simSave, gameId, gameVersion });
+    } catch (error) {
+      this.closeTransport(true);
+      throw error;
+    }
     SimulationRoom.logger.log(`Room ${this.room.roomId} initialized.`);
   }
 
@@ -160,7 +166,7 @@ export class SimulationRoom {
     SimulationRoom.logger.log(`Client disconnecting from room ${this.room.roomId}`);
     const user = this.clients.get(event.target);
     this.clients.delete(event.target);
-    if (user) {
+    if (user && ![...this.clients.values()].some(client => client.code === user.code)) {
       this.handle.clientLeft(user.code);
     }
 
@@ -197,12 +203,27 @@ export class SimulationRoom {
    * queue so the room's sockets never close before the final save is issued.
    */
   private onSimRequest(request: SimRoomRequest): void {
+    if (this.disposed) return;
+    // A dead host cannot service this room. Cleanup must not wait behind a
+    // stalled persistence request in the normal output queue.
+    if (request.kind === 'host-failed') {
+      SimulationRoom.logger.error(`Room ${this.room.roomId} host failed: ${request.message}`);
+      this.closeTransport(true);
+      return;
+    }
+    if (request.kind === 'state' || request.kind === 'broadcast' || request.kind === 'send-to') {
+      void this.applyRequest(request).catch(error => {
+        SimulationRoom.logger.error(`Room ${this.room.roomId} failed to apply ${request.kind}: ${error}`);
+      });
+      return;
+    }
     const queuedAt = Date.now();
     this.queueDepth++;
     this.requestQueue = this.requestQueue
       .then(() => {
         const waited = Date.now() - queuedAt;
         this.queueDepth--;
+        if (this.disposed) return;
         if (waited > 5000) {
           SimulationRoom.logger.warn(
             `Room ${this.room.roomId} request ${request.kind} waited ${waited}ms in the request queue (depth ${this.queueDepth})`,
@@ -211,12 +232,12 @@ export class SimulationRoom {
         return this.applyRequest(request);
       })
       .catch(e => {
-        this.queueDepth--;
         SimulationRoom.logger.error(`Room ${this.room.roomId} failed to apply ${request.kind}: ${e}`);
-        if (request.kind === 'save-final-state' && this.closing) {
+        if (request.kind === 'save-final-state' && this.closing && !this.disposed) {
           // The final save failed: reopen the shutdown and retry later so the
           // unsaved state stays available.
           this.closing = false;
+          this.handle.resumeRoom();
           this.scheduleClose();
         }
       });
@@ -251,7 +272,13 @@ export class SimulationRoom {
         this.sendTo(request.code, this.patchActionAssetURLs(request.msgs as ServerActionMsg[]));
         return;
       case 'save-progress-update':
-        await this.roomsService.saveRoomProgressUpdate(this.room.code, request.update);
+        try {
+          await this.roomsService.saveRoomProgressUpdate(this.room.code, request.update);
+        } catch (error) {
+          if (!this.disposed) this.handle.progressSaved(false);
+          throw error;
+        }
+        if (!this.disposed) this.handle.progressSaved(true);
         return;
       case 'save-game-load':
         await this.roomsService.saveRoomGameLoad(this.room.code, request.gameId, request.gameVersion);
@@ -259,24 +286,39 @@ export class SimulationRoom {
       case 'save-final-state':
         await this.roomsService.saveRoomState(this.room.code, request.save);
         // The save is durable: let the host release the simulation and close.
-        this.handle.finalizeClose();
+        if (!this.disposed) this.handle.finalizeClose();
         return;
       case 'close-failed':
         // The host could not finish shutdown: reopen the room lifecycle and
         // retry once the room empties (or on an explicit close).
         this.closing = false;
+        this.handle.resumeRoom();
         this.scheduleClose();
         return;
       case 'close-room':
-        if (this.pingInterval) clearInterval(this.pingInterval);
-        this.handle.dispose();
-        this.wss.close();
+        this.closeTransport();
         return;
       case 'ready':
       case 'initialized':
       case 'init-failed':
         return;
     }
+  }
+
+  private closeTransport(failed = false): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.closing = true;
+    if (this.closeTimeout) clearTimeout(this.closeTimeout);
+    if (this.pingInterval) clearInterval(this.pingInterval);
+    this.closeTimeout = undefined;
+    this.pingInterval = undefined;
+    this.handle.dispose();
+    for (const ws of this.clients.keys()) {
+      if (failed) ws.terminate();
+      else ws.close();
+    }
+    this.wss.close();
   }
 
   /**

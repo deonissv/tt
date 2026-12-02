@@ -15,7 +15,10 @@ export interface SimRoomHandle {
   clientJoined(client: SimRoomClientData, stateServed?: boolean): void;
   clientLeft(code: string): void;
   clientMessage(code: string, actions: ClientActionMsg[]): void;
+  /** Acknowledges the single in-flight progress save. */
+  progressSaved(success: boolean): void;
   closeRoom(): void;
+  resumeRoom(): void;
   /** Completes shutdown after the room persisted the final save. */
   finalizeClose(): void;
   /** Releases the underlying execution resource (e.g. terminates the worker). */

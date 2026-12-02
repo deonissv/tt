@@ -33,8 +33,16 @@ export class InProcessSimRoomHandle implements SimRoomHandle {
     this.host.clientMessage(code, actions);
   }
 
+  progressSaved(success: boolean): void {
+    this.host.progressSaved(success);
+  }
+
   closeRoom(): void {
     this.host.closeRoom();
+  }
+
+  resumeRoom(): void {
+    this.host.resumeRoom();
   }
 
   finalizeClose(): void {
@@ -42,7 +50,9 @@ export class InProcessSimRoomHandle implements SimRoomHandle {
   }
 
   dispose(): void {
-    // The host lives on this thread; stop its room loop.
     this.host.dispose();
+    if (this.host.simulation && !this.host.simulation.scene.isDisposed) {
+      this.host.simulation.dispose();
+    }
   }
 }

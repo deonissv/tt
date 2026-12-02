@@ -1,4 +1,5 @@
 import { MessageChannel } from 'node:worker_threads';
+import { EventEmitter } from 'node:events';
 import type { MessagePort } from 'node:worker_threads';
 
 import { ClientAction } from '@tt/actions';
@@ -11,6 +12,43 @@ import type { SimRoomCommand, SimRoomRequest } from './sim-room-protocol';
  * spawned. The far port plays the worker-side host per the protocol.
  */
 describe('WorkerSimRoomHandle', () => {
+  it.each(['error', 'exit'] as const)('reports a worker %s once and stops accepting commands', async event => {
+    const worker = Object.assign(new EventEmitter(), {
+      postMessage: vi.fn(),
+      terminate: vi.fn().mockResolvedValue(0),
+    });
+    const handle = new WorkerSimRoomHandle(worker);
+    const requests = vi.fn();
+    handle.onRequest = requests;
+    const initialized = handle.init({ kind: 'init' });
+    worker.emit('message', { kind: 'initialized' });
+    await initialized;
+
+    worker.emit(event, event === 'error' ? new Error('worker crashed') : 1);
+    worker.emit('exit', 1);
+    handle.clientLeft('alice');
+    handle.resumeRoom();
+    handle.finalizeClose();
+
+    expect(requests).toHaveBeenCalledTimes(1);
+    expect(requests.mock.calls[0][0]).toMatchObject({ kind: 'host-failed' });
+    expect(worker.terminate).toHaveBeenCalledOnce();
+    expect(worker.postMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles a failure before init without calling an unset promise callback', async () => {
+    const worker = Object.assign(new EventEmitter(), {
+      postMessage: vi.fn(),
+      terminate: vi.fn().mockResolvedValue(0),
+    });
+    const handle = new WorkerSimRoomHandle(worker);
+    const request = vi.fn();
+    handle.onRequest = request;
+    worker.emit('error', new Error('bootstrap failed'));
+    await expect(handle.init({ kind: 'init' })).rejects.toThrow('bootstrap failed');
+    expect(request).toHaveBeenCalledWith({ kind: 'host-failed', message: 'bootstrap failed' });
+  });
+
   interface FakeWorker {
     handle: WorkerSimRoomHandle;
     received: SimRoomCommand[];
@@ -55,6 +93,8 @@ describe('WorkerSimRoomHandle', () => {
     handle.clientMessage(alice.code, [{ type: ClientAction.CURSOR, payload: [1, 2] }]);
     handle.clientLeft(alice.code);
     handle.closeRoom();
+    handle.progressSaved(false);
+    handle.progressSaved(true);
     await init;
 
     expect(received.map(command => command.kind)).toEqual([
@@ -63,8 +103,14 @@ describe('WorkerSimRoomHandle', () => {
       'client-message',
       'client-left',
       'close-room',
+      'progress-saved',
+      'progress-saved',
     ]);
     expect(received[1]).toEqual({ kind: 'client-joined', client: alice });
+    expect(received.slice(-2)).toEqual([
+      { kind: 'progress-saved', success: false },
+      { kind: 'progress-saved', success: true },
+    ]);
     expect(requests).toEqual([]);
     handle.dispose();
   });

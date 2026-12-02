@@ -120,11 +120,40 @@ describe('SimRoomHost', () => {
   }
 
   it('skips the state diff while the room is untouched and at rest', async () => {
-    const { runTicks, requests } = await buildHarness();
+    const { host, runTicks, requests } = await buildHarness();
+    // Consume the trailing activity tick and initial periodic save.
+    vi.advanceTimersByTime(SAVE_DELAY);
+    const snapshot = vi.spyOn(host.simulation!, 'toState');
+    const actorSnapshots = host.simulation!.actors.map(actor => vi.spyOn(actor, 'toState'));
+    requests.length = 0;
 
     runTicks(5);
+    vi.advanceTimersByTime(SAVE_DELAY * 2);
 
     expect(sentActions(requests)).toEqual([]);
+    expect(saveUpdates(requests)).toEqual([]);
+    expect(snapshot).not.toHaveBeenCalled();
+    for (const actorSnapshot of actorSnapshots) expect(actorSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('snapshots only the changed actor and journals creation and removal', async () => {
+    const { host, runTicks, requests } = await buildHarness();
+    const stack = host.simulation!.actors.find(actor => actor.guid === 'stack')!;
+    const box = host.simulation!.actors.find(actor => actor.guid === 'box')!;
+    runTicks(2);
+    const boxSnapshot = vi.spyOn(box, 'toState');
+    stack.updateState({ guid: 'stack', size: 3 });
+    runTicks(1);
+    expect(sentActions(requests)).toContain(ServerAction.RERENDER_TILE_STACK);
+    expect(boxSnapshot).not.toHaveBeenCalled();
+
+    const spawned = staticBox('spawned');
+    runTicks(1);
+    expect(sentActions(requests)).toContain(ServerAction.SPAWN_ACTOR);
+    requests.length = 0;
+    spawned.dispose();
+    runTicks(1);
+    expect(sentActions(requests)).toEqual([ServerAction.REMOVE_ACTOR]);
   });
 
   it('diffs actors written through the behavior path and stops once they rest', async () => {
@@ -150,13 +179,10 @@ describe('SimRoomHost', () => {
     expect(sentActions(requests)).toEqual([]);
   });
 
-  it('re-diffs a container write even without a journal mark once the state diverges', async () => {
+  it('journals direct state updates through the actor mutation method', async () => {
     const { host, runTicks, requests } = await buildHarness();
     const stack = host.simulation!.actors.find(actor => actor.guid === 'stack') as TileStack;
 
-    // A write outside the journal stays invisible while the live state still
-    // matches the last delivered snapshot, then flows once they diverge —
-    // the same stream an always-diffing loop produces.
     runTicks(2);
     expect(sentActions(requests)).not.toContain(ServerAction.RERENDER_TILE_STACK);
 
@@ -185,6 +211,40 @@ describe('SimRoomHost', () => {
     expect(saveUpdates(requests).length).toBe(1);
   });
 
+  it('waits for persistence and retains changes made while a save is in flight', async () => {
+    const { host, runTicks, runSaves, requests } = await buildHarness();
+    const box = host.simulation!.actors.find(actor => actor.guid === 'box')!;
+    host.simulation!.engine.stopRenderLoop();
+    for (const actor of host.simulation!.actors) vi.spyOn(actor, 'isActive').mockReturnValue(false);
+    const moveBox = (x: number) => {
+      box.position.x = x;
+      host.simulation!.scene.journal.mark(box.guid);
+      runTicks(1);
+    };
+    runSaves(1);
+    const baseline = structuredClone(host.simSave);
+    moveBox(2);
+    runSaves(1);
+    expect(saveUpdates(requests)).toHaveLength(1);
+    expect(host.simSave).toEqual(baseline);
+
+    moveBox(4);
+    runSaves(3);
+    expect(saveUpdates(requests)).toHaveLength(1);
+
+    host.progressSaved(true);
+    expect(host.simSave?.actorStates?.find(actor => actor.guid === 'box')?.transformation?.position).toEqual([2, 0, 0]);
+    runSaves(1);
+    expect(saveUpdates(requests)).toHaveLength(2);
+    expect(saveUpdates(requests)[1]).toMatchObject({
+      update: { actorStates: [{ guid: 'box', transformation: { position: [4, 0, 0] } }] },
+    });
+    host.progressSaved(true);
+    requests.length = 0;
+    runSaves(2);
+    expect(saveUpdates(requests)).toEqual([]);
+  });
+
   it('emits the initial state broadcast and per-join state', async () => {
     vi.useFakeTimers();
     const requests: SimRoomRequest[] = [];
@@ -209,6 +269,46 @@ describe('SimRoomHost', () => {
         .actionsHandler;
       vi.spyOn(handler, 'handlePickItem').mockReturnValue(pending);
     }
+
+    it.each(['close', 'dispose'] as const)('cancels pending initialization on %s', async operation => {
+      vi.useFakeTimers();
+      const requests: SimRoomRequest[] = [];
+      const sim = getPhSim();
+      const start = vi.spyOn(sim, 'start');
+      let finishLoading!: (value: typeof sim) => void;
+      vi.spyOn(SimulationFactory.prototype, 'create').mockReturnValue(
+        new Promise(resolve => (finishLoading = resolve)),
+      );
+      const host = new SimRoomHost(
+        { roomId: 1, code: 'room-h', authorId: 1, savingDelay: SAVE_DELAY, stateTickDelay: TICK_DELAY },
+        new SimulationFactory(),
+        request => requests.push(request),
+      );
+      activeHost = host;
+      const initialized = host.init();
+
+      if (operation === 'close') {
+        host.closeRoom();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(requests).toEqual([
+          { kind: 'broadcast', msgs: [{ type: ServerAction.CLOSED, payload: null }] },
+          { kind: 'close-room' },
+        ]);
+      } else {
+        host.dispose();
+      }
+      requests.length = 0;
+      finishLoading(sim);
+      await initialized;
+      host.resumeRoom();
+
+      expect(start).not.toHaveBeenCalled();
+      expect(sim.scene.isDisposed).toBe(true);
+      expect(sim.engine.isDisposed).toBe(true);
+      expect(host.tickInterval).toBeUndefined();
+      expect(host.savingInterval).toBeUndefined();
+      expect(requests).toEqual([]);
+    });
 
     it('asks the room to save before disposing the simulation', async () => {
       const { host, requests } = await buildHarness();
@@ -264,6 +364,7 @@ describe('SimRoomHost', () => {
       await vi.advanceTimersByTimeAsync(0);
       requests.length = 0;
 
+      host.resumeRoom();
       host.closeRoom();
       await vi.advanceTimersByTimeAsync(0);
       expect(requests.filter(request => request.kind === 'save-final-state').length).toBe(1);

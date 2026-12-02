@@ -42,6 +42,9 @@ export class SimRoomHost {
   /** GUIDs active last tick — keeps one trailing update after physics rest. */
   private lastActiveGuids = new Set<string>();
   private changedSinceSave = false;
+  private pendingSave: SimulationStateSave | undefined;
+  private closing = false;
+  private disposed = false;
 
   constructor(
     readonly config: SimRoomConfig,
@@ -57,12 +60,14 @@ export class SimRoomHost {
   }
 
   async init(simSave?: SimulationStateSave, gameId?: number, gameVersion?: number): Promise<void> {
+    if (this.closing || this.disposed) return;
     const code = this.config.code;
     SimRoomHost.logger.log(`Simulation ${code} initializing...`);
     this.downloadProgress.total = simSave?.actorStates?.length ?? 0;
-    this.simulation = await this.simulationFactory.create(
+    const simulation = await this.simulationFactory.create(
       simSave ?? {},
       () => {
+        if (this.closing || this.disposed) return;
         this.downloadProgress.loaded++;
         this.emit({
           kind: 'broadcast',
@@ -81,11 +86,18 @@ export class SimRoomHost {
         this.downloadProgress.failed++;
       },
     );
+    // Asset loading cannot be aborted; release a late result without starting it.
+    if (this.closing || this.disposed) {
+      simulation.dispose();
+      return;
+    }
+    this.simulation = simulation;
     SimRoomHost.logger.log(`Room ${code} starting`);
     this.simulation.start();
     SimRoomHost.logger.log(`Room ${code} started.`);
 
     this.actionBuilder.sim = this.simulation;
+    this.actionBuilder.prevSimState = structuredClone(this.simulation.toState());
     this.changedSinceSave = true;
 
     this.emitState(null);
@@ -94,8 +106,7 @@ export class SimRoomHost {
       this.emit({ kind: 'save-game-load', gameId, gameVersion });
     }
 
-    this.savingInterval = setInterval(() => this.save(), this.config.savingDelay);
-    this.tickInterval = setInterval(() => this.tick(), this.config.stateTickDelay);
+    this.startTimers();
 
     // Resolves the bridge's init promise; must come after the room loop runs.
     this.emit({ kind: 'initialized' });
@@ -103,7 +114,7 @@ export class SimRoomHost {
   }
 
   clientJoined(userId: number, username: string, code: string, roleId: number, stateServed?: boolean): void {
-    this.clients.set(code, new Client({ userId, username, code, roleId }));
+    if (!this.clients.has(code)) this.clients.set(code, new Client({ userId, username, code, roleId }));
     // The facade already served a cached state for this join; sending another
     // one would make the client rebuild the scene twice.
     if (!stateServed) this.emitState(code);
@@ -121,6 +132,7 @@ export class SimRoomHost {
   }
 
   clientMessage(code: string, actions: ClientActionMsg[]): void {
+    if (this.closing) return;
     const client = this.clients.get(code);
     if (!client) return;
 
@@ -148,12 +160,14 @@ export class SimRoomHost {
    * room retry later) — sockets and the simulation outlive this call.
    */
   closeRoom(): void {
-    this.dispose();
+    if (this.closing || this.disposed) return;
+    this.closing = true;
+    this.stopTimers();
 
     void this.drainActions().then(
       () => {
         if (!this.simulation) {
-          this.emit({ kind: 'close-room' });
+          this.finalizeClose();
           return;
         }
         this.emit({ kind: 'save-final-state', save: this.simulation.toState() });
@@ -165,11 +179,25 @@ export class SimRoomHost {
     );
   }
 
+  /** Reopens the loop after shutdown or persistence failed. */
+  resumeRoom(): void {
+    if (this.disposed || !this.closing || !this.simulation) return;
+    this.closing = false;
+    this.startTimers();
+  }
+
+  private startTimers(): void {
+    this.savingInterval ??= setInterval(() => this.save(), this.config.savingDelay);
+    this.tickInterval ??= setInterval(() => this.tick(), this.config.stateTickDelay);
+  }
+
   /**
    * Completes shutdown after the room persisted the final save: releases the
    * scene, physics world and engine, then asks the room to close its sockets.
    */
   finalizeClose(): void {
+    if (this.disposed) return;
+    this.dispose();
     this.emit({
       kind: 'broadcast',
       msgs: [
@@ -183,8 +211,13 @@ export class SimRoomHost {
     this.emit({ kind: 'close-room' });
   }
 
-  /** Stops the room loop; idempotent, used on close and by test harnesses. */
+  /** Stops the room loop permanently, including any pending initialization. */
   dispose(): void {
+    this.disposed = true;
+    this.stopTimers();
+  }
+
+  private stopTimers(): void {
     if (this.tickInterval) clearInterval(this.tickInterval);
     if (this.savingInterval) clearInterval(this.savingInterval);
     this.tickInterval = undefined;
@@ -230,12 +263,9 @@ export class SimRoomHost {
    * activity), skipping the full-state diff when the room is at rest.
    */
   private tick(): void {
-    if (this.clients.size === 0) {
-      return;
-    }
-
-    const cursorsAction = this.actionBuilder.getCursorsAction(this.plainCursors());
     const simActions = this.computeSimActions();
+    if (this.clients.size === 0) return;
+    const cursorsAction = this.actionBuilder.getCursorsAction(this.plainCursors());
     if (!cursorsAction && simActions.length === 0) {
       return;
     }
@@ -252,10 +282,8 @@ export class SimRoomHost {
   /**
    * Runs one state-update diff. Candidates are GUIDs written by behaviors
    * since last tick (container journal), bodies still active, and bodies
-   * active last tick (one trailing update after rest); the builder widens the
-   * set with GUIDs whose live state diverged from the last delivered snapshot,
-   * so sub-threshold settle motion still reaches clients like on an
-   * always-diffing loop.
+   * active last tick (one trailing update after rest). The builder retains
+   * the last delivered pose so sub-threshold movement accumulates.
    */
   private computeSimActions(): ServerActionMsg[] {
     if (!this.simulation) return [];
@@ -265,12 +293,9 @@ export class SimRoomHost {
 
     const candidates = new Set<string>([...touched, ...active, ...this.lastActiveGuids]);
     this.lastActiveGuids = active;
-
-    const simActions = this.actionBuilder.getSimActions(this.simulation.toState(), candidates);
-    if (simActions.length > 0 || this.actionBuilder.lastObservedChanged) {
-      this.changedSinceSave = true;
-    }
-    return simActions;
+    if (candidates.size === 0) return [];
+    this.changedSinceSave = true;
+    return this.actionBuilder.getSimActions(this.simulation.toState(candidates), candidates);
   }
 
   private plainCursors(): CursorsPld {
@@ -281,13 +306,24 @@ export class SimRoomHost {
     return cursors;
   }
 
+  /** Advances the durable baseline, or marks a failed save for retry. */
+  progressSaved(success: boolean): void {
+    if (!this.pendingSave) return;
+    if (success) {
+      this.simSave = this.pendingSave;
+    } else {
+      this.changedSinceSave = true;
+    }
+    this.pendingSave = undefined;
+  }
+
   /**
    * Persists one progress update when anything changed since the last save.
    * Skipping the diff entirely on unchanged rooms keeps outputs identical to
    * an always-diffing loop while avoiding per-second serialization work.
    */
   private save(): void {
-    if (!this.simulation || !this.changedSinceSave) {
+    if (!this.simulation || !this.changedSinceSave || this.pendingSave) {
       return;
     }
 
@@ -295,7 +331,10 @@ export class SimRoomHost {
     const simUpdate = this.simulation.toStateUpdate(this.simSave);
     if (simUpdate.actorStates?.length && simUpdate.actorStates.length > 0) {
       SimRoomHost.logger.log(`Saving room ${this.config.code} update ${JSON.stringify(simUpdate)}`);
+      this.pendingSave = simSave;
+      this.changedSinceSave = false;
       this.emit({ kind: 'save-progress-update', update: simUpdate satisfies SimulationStateUpdate });
+      return;
     }
     this.simSave = simSave;
     this.changedSinceSave = false;

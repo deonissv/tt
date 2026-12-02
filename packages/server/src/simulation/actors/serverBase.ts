@@ -14,7 +14,7 @@ import {
 
 import { SharedBase } from '@tt/actors';
 import type { SimulationSceneBase } from '@tt/simulation';
-import type { ActorBaseState } from '@tt/states';
+import type { ActorBaseState, ActorStateUpdate } from '@tt/states';
 import { alignToAxis, flip, move, pick, release, rotate } from '../behaviors/transform';
 
 // A hovered actor pursues its target orientation in small steps until this
@@ -23,9 +23,6 @@ import { alignToAxis, flip, move, pick, release, rotate } from '../behaviors/tra
 const CONVERGED_ROTATION_RADIANS = 0.005;
 const HOVERED_ROTATION_STEP_RADIANS = 0.2;
 const HOVERED_SETTLE_FRAMES = 10;
-
-/** Bodies slower than this count as settled for change tracking. */
-const ACTIVITY_VELOCITY_EPSILON = 0.01;
 
 export class ServerBase<T extends ActorBaseState = ActorBaseState> extends SharedBase<T> {
   defaultY: number;
@@ -61,7 +58,11 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
     this.body.shape!.material.restitution = 1;
     this.body.shape!.material.friction = 1;
 
-    this._scene.onAfterPhysicsObservable.add(() => this.updateTransformTarget());
+    const transformObserver = this._scene.onAfterPhysicsObservable.add(() => this.updateTransformTarget());
+    this.onDisposeObservable.add(() => {
+      this._scene.onAfterPhysicsObservable.remove(transformObserver);
+      this.scene.journal.mark(this.guid);
+    });
     this.body.setCollisionCallbackEnabled(true);
     this.body.disablePreStep = false;
     this._setTransformations(state.transformation);
@@ -71,6 +72,12 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
     this.flipOffset = this.getFlipOffset();
 
     if (state.locked) this.lock();
+    this.scene.journal.mark(this.guid);
+  }
+
+  override updateState(update: ActorStateUpdate): void {
+    super.updateState(update);
+    this.scene.journal.mark(this.guid);
   }
 
   private updateTransformTarget() {
@@ -177,12 +184,10 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
   isActive(): boolean {
     if (this.picked !== null || this.__targetPosition !== null || this.__targetRotation !== null) return true;
 
-    const velocity = this.body.getLinearVelocity();
-    const angular = this.body.getAngularVelocity();
-    return (
-      velocity.lengthSquared() > ACTIVITY_VELOCITY_EPSILON * ACTIVITY_VELOCITY_EPSILON ||
-      angular.lengthSquared() > ACTIVITY_VELOCITY_EPSILON * ACTIVITY_VELOCITY_EPSILON
-    );
+    // Tiny velocities still accumulate visible motion. Only Havok sleep ends
+    // activity; a velocity cutoff can miss slow drift before the body sleeps.
+    if (this.body.getMotionType() === PhysicsMotionType.DYNAMIC) return !this.sleeping;
+    return this.body.getLinearVelocity().lengthSquared() > 0 || this.body.getAngularVelocity().lengthSquared() > 0;
   }
 
   pick(clientId: string, pickHeight: number) {
