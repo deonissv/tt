@@ -150,6 +150,10 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
   }
 
   get sleeping(): boolean {
+    // A held actor is under active control (per-frame target transforms keep
+    // re-activating the body), so its activation bit would flap between
+    // poller samples; report it awake while held.
+    if (this.picked !== null) return false;
     // Babylon exposes startAsleep but not the current activation state. Keep
     // the Havok body lookup here so snapshots record real sleep, not velocity.
     const havok = global.havok as HavokPhysicsWithBindings;
