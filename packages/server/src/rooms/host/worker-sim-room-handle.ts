@@ -55,19 +55,19 @@ export class WorkerSimRoomHandle implements SimRoomHandle {
   }
 
   clientJoined(client: SimRoomClientData): void {
-    this.worker.postMessage({ kind: 'client-joined', client });
+    this.postMessage({ kind: 'client-joined', client });
   }
 
   clientLeft(code: string): void {
-    this.worker.postMessage({ kind: 'client-left', code });
+    this.postMessage({ kind: 'client-left', code });
   }
 
   clientMessage(code: string, actions: ClientActionMsg[]): void {
-    this.worker.postMessage({ kind: 'client-message', code, actions });
+    this.postMessage({ kind: 'client-message', code, actions });
   }
 
   closeRoom(): void {
-    this.worker.postMessage({ kind: 'close-room' });
+    this.postMessage({ kind: 'close-room' });
   }
 
   finalizeClose(): void {
@@ -77,5 +77,11 @@ export class WorkerSimRoomHandle implements SimRoomHandle {
   dispose(): void {
     this.closed = true;
     void this.worker.terminate();
+  }
+
+  private postMessage(command: SimRoomCommand): void {
+    // A stale empty-room timeout may fire after dispose; never post to a dead worker.
+    if (this.closed) return;
+    this.worker.postMessage(command);
   }
 }

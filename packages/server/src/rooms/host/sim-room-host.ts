@@ -97,6 +97,8 @@ export class SimRoomHost {
     this.savingInterval = setInterval(() => this.save(), this.config.savingDelay);
     this.tickInterval = setInterval(() => this.tick(), this.config.stateTickDelay);
 
+    // Resolves the bridge's init promise; must come after the room loop runs.
+    this.emit({ kind: 'initialized' });
     SimRoomHost.logger.log(`Simulation ${code} initialized.`);
   }
 
