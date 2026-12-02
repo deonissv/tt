@@ -20,6 +20,8 @@ export class ActionBuilder {
   prevCursors: string | null = null;
   prevSimState: SimulationStateSave | null = null;
   private prevObservedSimState: string | null = null;
+  /** Whether the last getSimActions call saw a state unlike the previous tick. */
+  lastObservedChanged = false;
   sim: { actors: readonly Pick<ServerBase, 'guid' | 'picked'>[] };
 
   getActions(cursors: CursorsPld, simState: SimulationStateSave): ServerActionMsg[] | null {
@@ -48,8 +50,9 @@ export class ActionBuilder {
     };
   }
 
-  getSimActions(simState: SimulationStateSave): ServerActionMsg[] {
+  getSimActions(simState: SimulationStateSave, guidFilter?: ReadonlySet<string>): ServerActionMsg[] {
     const observedState = JSON.stringify(simState);
+    this.lastObservedChanged = observedState !== this.prevObservedSimState;
     if (observedState === this.prevObservedSimState) return [];
     this.prevObservedSimState = observedState;
 
@@ -57,7 +60,7 @@ export class ActionBuilder {
       this.prevSimState = structuredClone(simState);
       return [];
     }
-    const actions = this._getSimActions(this.prevSimState, simState);
+    const actions = this._getSimActions(this.prevSimState, simState, guidFilter);
     if (actions.length > 0) {
       // prevSimState must stay the last state delivered to clients: sub-threshold
       // motion accumulates against it and is broadcast once it crosses the
@@ -124,7 +127,11 @@ export class ActionBuilder {
     return actor;
   }
 
-  _getSimActions(prevState: SimulationStateSave, state: SimulationStateSave): ServerActionMsg[] {
+  _getSimActions(
+    prevState: SimulationStateSave,
+    state: SimulationStateSave,
+    guidFilter?: ReadonlySet<string>,
+  ): ServerActionMsg[] {
     const actions: ServerActionMsg[] = [];
 
     const prevActorStates = prevState.actorStates ?? [];
@@ -136,6 +143,18 @@ export class ActionBuilder {
       ...prevActorStates.map(actorState => actorState.guid),
       ...actorStates.map(actorState => actorState.guid),
     ]);
+    if (guidFilter) {
+      // A GUID is re-diffed when the behavior journal marked it OR its live
+      // state diverged from the last delivered snapshot: sub-threshold settle
+      // motion and writes outside the journal then keep flowing to clients
+      // exactly like the always-diffing loop.
+      const delivered = new Map(prevActorStates.map(actorState => [actorState.guid, JSON.stringify(actorState)]));
+      for (const guid of guids) {
+        const actorState = actorStates.find(actorState => actorState.guid === guid);
+        const diverged = actorState !== undefined && delivered.get(guid) !== JSON.stringify(actorState);
+        if (!guidFilter.has(guid) && !diverged) guids.delete(guid);
+      }
+    }
 
     guids.forEach(guid => {
       const actorState = state.actorStates?.find(actorState => actorState.guid === guid);

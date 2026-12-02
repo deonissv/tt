@@ -17,6 +17,7 @@ export function roll(actor: ServerBase): void {
 
   actor.body.setLinearVelocity(Vector3.Zero());
   actor.pick('', 0.5);
+  actor.scene.journal.mark(actor.guid);
   setTimeout(() => {
     actor.release();
     setTimeout(() => {

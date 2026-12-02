@@ -37,6 +37,7 @@ export function pick(actor: ServerBase, clientId: string, pickHeight: number, ge
   actor.picked = clientId;
   actor.body.setCollisionCallbackEnabled(false);
   actor.body.shape!.isTrigger = true;
+  actor.scene.journal.mark(actor.guid);
 }
 
 export function release(actor: ServerBase): void {
@@ -54,14 +55,18 @@ export function release(actor: ServerBase): void {
   actor.picked = null;
   actor.pickHeight = 0;
   actor.__targetPosition = null;
+  // The target rotation is only consumed while held; clear it so the actor
+  // becomes inactive (and stops diffing) once physics settles.
   actor.__targetRotation = null;
   actor.__hoverAnchor = null;
   actor.body.setCollisionCallbackEnabled(true);
   actor.body.shape!.isTrigger = false;
+  actor.scene.journal.mark(actor.guid);
 }
 
 export function move(actor: ServerBase, dx: number, dy: number): void {
   actor.__targetPosition?.addInPlaceFromFloats(dx, dy);
+  actor.scene.journal.mark(actor.guid);
 }
 
 export function flip(actor: ServerBase): void {
@@ -70,10 +75,12 @@ export function flip(actor: ServerBase): void {
     actor.picked === null && actor.__targetRotation ? actor.__targetRotation : actor.absoluteRotationQuaternion;
   actor.__targetRotation = current.multiply(rotation);
   actor.flipped = !actor.flipped;
+  actor.scene.journal.mark(actor.guid);
 }
 
 export function rotate(actor: ServerBase, angle: number): void {
   const current =
     actor.picked === null && actor.__targetRotation ? actor.__targetRotation : actor.absoluteRotationQuaternion;
   actor.__targetRotation = current.multiply(Quaternion.RotationAxis(Vector3.Up(), angle));
+  actor.scene.journal.mark(actor.guid);
 }

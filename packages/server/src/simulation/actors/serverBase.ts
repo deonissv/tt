@@ -24,6 +24,9 @@ const CONVERGED_ROTATION_RADIANS = 0.005;
 const HOVERED_ROTATION_STEP_RADIANS = 0.2;
 const HOVERED_SETTLE_FRAMES = 10;
 
+/** Bodies slower than this count as settled for change tracking. */
+const ACTIVITY_VELOCITY_EPSILON = 0.01;
+
 export class ServerBase<T extends ActorBaseState = ActorBaseState> extends SharedBase<T> {
   defaultY: number;
   obstacleHeight: number | null = null;
@@ -160,6 +163,22 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
 
   getPickRotation(): Quaternion {
     return alignToAxis(this.absoluteRotationQuaternion, Vector3.Up());
+  }
+
+  /**
+   * Whether this actor can still produce a pose or state change on its own:
+   * held (target transform active) or physics still settling. Change tracking
+   * treats activity like a journal mark, with one trailing update after rest.
+   */
+  isActive(): boolean {
+    if (this.picked !== null || this.__targetPosition !== null || this.__targetRotation !== null) return true;
+
+    const velocity = this.body.getLinearVelocity();
+    const angular = this.body.getAngularVelocity();
+    return (
+      velocity.lengthSquared() > ACTIVITY_VELOCITY_EPSILON * ACTIVITY_VELOCITY_EPSILON ||
+      angular.lengthSquared() > ACTIVITY_VELOCITY_EPSILON * ACTIVITY_VELOCITY_EPSILON
+    );
   }
 
   pick(clientId: string, pickHeight: number) {

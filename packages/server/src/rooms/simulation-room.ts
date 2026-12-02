@@ -1,149 +1,69 @@
 import type WebSocket from 'ws';
 
-import type { Simulation } from '../simulation/simulation';
-import type { SimulationFactory } from '../simulation/simulation.factory';
-
-import { Logger } from '@nestjs/common';
-import { Client } from './client';
-import type { RoomsService } from './rooms.service';
-
 import type { Room } from '@prisma/client';
-import type { ClientActionMsg, CursorsPld, DownloadProgressPld, MSG, ServerActionMsg } from '@tt/actions';
+import { Logger } from '@nestjs/common';
+import type { ClientActionMsg, MSG, ServerActionMsg } from '@tt/actions';
 import { ClientAction, ServerAction } from '@tt/actions';
 import { Channel } from '@tt/channel';
 import type { SimulationState, SimulationStateSave } from '@tt/states';
 import { hasProperty, isObject } from '@tt/utils';
 import type { ValidatedUser } from '../auth/validated-user';
-import type { ActionHandler } from '../simulation/action-handler';
 import { parseClientActions } from './action-validation';
-import { ActionBuilder } from './action-builder';
 import type { AssetUrlService } from './asset-url.service';
+import type { RoomsService } from './rooms.service';
+import type { SimRoomHandle } from './host/sim-room-handle';
+import type { SimRoomClientData, SimRoomRequest } from './host/sim-room-protocol';
 
-const ACTION_DRAIN_TIMEOUT = 30 * 1000;
 const EMPTY_ROOM_PERSIST_DELAY = 5 * 60 * 1000; // 5 minutes
 
+/**
+ * Transport facade for one simulation room (phase-2 split): owns the room's
+ * WebSocket server, client identity map, and empty-room lifecycle, and
+ * forwards everything else to the {@link SimRoomHandle} — in-process or in a
+ * worker thread. All sim execution, sync ticking, and save cadence live
+ * behind the handle (constraint C7: only serializable data crosses).
+ */
 export class SimulationRoom {
+  static readonly logger = new Logger('SimulationRoom');
+
   room: Room;
-  simulation: Simulation;
   wss: WebSocket.Server;
-  clients: Map<WebSocket, Client>;
+  clients: Map<WebSocket, ValidatedUser>;
 
-  cursors: Map<string, CursorsPld[keyof CursorsPld]>;
-  simSave: SimulationStateSave | undefined;
-
-  actionBuilder = new ActionBuilder();
-
-  downloadProgress: DownloadProgressPld;
-
-  savingInterval: NodeJS.Timeout | undefined;
-  tickInterval: NodeJS.Timeout | undefined;
   closeTimeout: NodeJS.Timeout | undefined;
 
   private closing = false;
-  private readonly pendingActions = new Set<Promise<void>>();
 
   get isClosing(): boolean {
     return this.closing;
   }
 
-  private static readonly logger = new Logger('SimulationRoom');
+  /** Serializes persistence/close requests so a room closes only after saving. */
+  private requestQueue: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly roomsService: RoomsService,
     private readonly assetUrlService: AssetUrlService,
-    private readonly actionsHandler: ActionHandler,
-    private readonly simulationFactory: SimulationFactory,
     wss: WebSocket.Server,
     room: Room,
+    readonly handle: SimRoomHandle,
   ) {
     this.room = room;
-    this.clients = new Map();
-    this.cursors = new Map();
     this.wss = wss;
-    this.simSave = undefined;
+    this.clients = new Map();
 
-    this.downloadProgress = {
-      total: 0,
-      loaded: 0,
-      succeeded: 0,
-      failed: 0,
-    };
+    this.handle.onRequest = request => this.onSimRequest(request);
   }
 
   /**
-   * Initializes the simulation room.
+   * Initializes the room's simulation host.
    *
    * @param simSave Optional simulation state save.
    */
-  async init(simSave?: SimulationStateSave, gameId?: number, gameVersion?: number) {
+  async init(simSave?: SimulationStateSave, gameId?: number, gameVersion?: number): Promise<void> {
     SimulationRoom.logger.log(`Room ${this.room.roomId} initializing...`);
-    this.downloadProgress.total = simSave?.actorStates?.length ?? 0;
-    SimulationRoom.logger.log(`Simulation ${this.room.roomId} initializing...`);
-    this.simulation = await this.simulationFactory.create(
-      simSave ?? {},
-      () => {
-        this.downloadProgress.loaded++;
-
-        this.broadcast([
-          {
-            type: ServerAction.DOWNLOAD_PROGRESS,
-            payload: this.downloadProgress,
-          },
-        ]);
-      },
-      _actorState => {
-        this.downloadProgress.succeeded++;
-      },
-      _actorState => {
-        this.downloadProgress.failed++;
-      },
-    );
-    SimulationRoom.logger.log(`Room ${this.room.roomId} starting`);
-    this.simulation.start();
-    SimulationRoom.logger.log(`Room ${this.room.roomId} started.`);
-
-    this.actionBuilder.sim = this.simulation;
-
-    this.onSimulationInit(this.room, gameId, gameVersion);
-
+    await this.handle.init({ kind: 'init', simSave, gameId, gameVersion });
     SimulationRoom.logger.log(`Room ${this.room.roomId} initialized.`);
-  }
-
-  /**
-   * Initializes the simulation room.
-   * Attaches an event listener to each client WebSocket to handle incoming messages.
-   * Sends the initial state to all clients.
-   * Starts the saving and update intervals.
-   */
-  private onSimulationInit(room: Room, gameId?: number, gameVersion?: number) {
-    for (const clientWs of this.clients.keys()) {
-      clientWs.onmessage = (event: WebSocket.MessageEvent) => {
-        this.onMessage(event, room.authorId === this.clients.get(clientWs)?.userId);
-      };
-    }
-
-    SimulationRoom.logger.log(`Sending state room ${this.room.roomId}.`);
-    this.broadcast([
-      {
-        type: ServerAction.STATE,
-        payload: this.getSimulationState(),
-      },
-    ]);
-
-    this.savingInterval = this.initSaving(gameId, gameVersion);
-    this.tickInterval = this.initUpdate();
-
-    SimulationRoom.logger.log(`Simulation ${this.room.roomId} initialized.`);
-  }
-
-  getSimulationState(): SimulationState {
-    const simSave = this.simulation.toState();
-    const patchedState = this.assetUrlService.patchStateURLs(simSave, this.room.code);
-
-    return {
-      ...patchedState,
-      downloadProgress: this.downloadProgress,
-    } satisfies SimulationState;
   }
 
   /**
@@ -161,31 +81,23 @@ export class SimulationRoom {
         throw new Error('Unknown user connected');
       }
 
-      const client = new Client(ws.user as ValidatedUser);
+      const user = ws.user as ValidatedUser;
       if (this.closeTimeout) clearTimeout(this.closeTimeout);
 
-      this.clients.set(ws, client);
+      this.clients.set(ws, user);
 
-      SimulationRoom.logger.log(`Sending room ${this.room.roomId} state.`);
-      if (this.simulation)
-        Channel.send(ws, [
-          {
-            type: ServerAction.STATE,
-            payload: this.getSimulationState(),
-          },
-        ]);
-
-      ws.onmessage = event => this.onMessage(event, client.userId == this.room.authorId);
+      ws.onmessage = event => this.onMessage(event, user);
       ws.onclose = event => this.onClose(event);
+
+      this.handle.clientJoined(this.toClientData(user));
     });
   }
 
   /**
-   * Handles the WebSocket 'message' event.
-   *
-   * @param event - The WebSocket message event.
+   * Handles the WebSocket 'message' event: intercepts author close requests,
+   * forwards everything else to the sim host.
    */
-  private onMessage(event: WebSocket.MessageEvent, canClose: boolean) {
+  private onMessage(event: WebSocket.MessageEvent, user: ValidatedUser): void {
     if (this.closing) return;
     SimulationRoom.logger.debug(`Received message: ${JSON.stringify(event.data)}`);
     let actions: ClientActionMsg[];
@@ -196,172 +108,127 @@ export class SimulationRoom {
       return;
     }
 
-    const cursorAction = actions.find(action => action.type === ClientAction.CURSOR);
-    const cursorClient = this.clients.get(event.target)?.code;
-    if (cursorAction && cursorClient) {
-      this.cursors.set(cursorClient, cursorAction.payload);
+    if (this.room.authorId === user.userId && actions.some(action => action.type === ClientAction.CLOSE)) {
+      this.closing = true;
+      this.handle.closeRoom();
+      return;
     }
 
-    if (canClose) {
-      const closeAction = actions.find(action => action.type === ClientAction.CLOSE);
-      if (closeAction) {
-        this.closeRoom().catch(e => {
-          SimulationRoom.logger.error(`Failure to close room ${this.room.roomId}: ${e}`);
-        });
-        return;
-      }
-    }
-
-    const pending = this.actionsHandler.handleActions(actions, this.simulation.actors, this.clients.get(event.target)!);
-    this.pendingActions.add(pending);
-    void pending.then(
-      () => this.pendingActions.delete(pending),
-      error => {
-        this.pendingActions.delete(pending);
-        SimulationRoom.logger.error(error);
-      },
-    );
+    this.handle.clientMessage(user.code, actions);
   }
 
   /**
-   * Handles the WebSocket close event for the simulation room.
-   * Removes the client from the room and deletes the associated cursor.
-   * If there are no more clients in the room, it schedules the room to be closed after a delay.
-   *
-   * @param event The WebSocket close event.
+   * Handles the WebSocket close event: forgets the client in the sim host and
+   * schedules the room to close once no clients remain.
    */
   private onClose(event: WebSocket.CloseEvent) {
     SimulationRoom.logger.log(`Client disconnecting from room ${this.room.roomId}`);
-    const disconnectingClient = this.clients.get(event.target);
-    if (disconnectingClient) {
-      this.cursors.delete(disconnectingClient.code);
-      // A held actor must fall back to the table instead of staying suspended.
-      if (this.simulation) this.actionsHandler.releaseHeld(disconnectingClient, this.simulation.actors);
-    }
+    const user = this.clients.get(event.target);
     this.clients.delete(event.target);
+    if (user) {
+      this.handle.clientLeft(user.code);
+    }
 
     this.scheduleClose();
     SimulationRoom.logger.log(`Client disconnected from room ${this.room.roomId}`);
   }
 
+  /**
+   * Arms the empty-room shutdown. Guards keep a closing room from re-arming
+   * and any remaining client from scheduling a close.
+   */
   private scheduleClose() {
     if (this.closing || this.clients.size > 0) return;
     if (this.closeTimeout) clearTimeout(this.closeTimeout);
     this.closeTimeout = setTimeout(() => {
       if (this.clients.size === 0) {
-        this.closeRoom().catch(error => SimulationRoom.logger.error(error));
+        this.closing = true;
+        this.handle.closeRoom();
       }
     }, EMPTY_ROOM_PERSIST_DELAY);
   }
 
-  private async drainActions() {
-    if (this.pendingActions.size === 0) return;
-    let timeout: NodeJS.Timeout | undefined;
-    try {
-      await Promise.race([
-        Promise.all(this.pendingActions),
-        new Promise<never>((_resolve, reject) => {
-          timeout = setTimeout(
-            () => reject(new Error('Timed out waiting for pending room actions')),
-            ACTION_DRAIN_TIMEOUT,
-          );
-        }),
-      ]);
-    } finally {
-      clearTimeout(timeout);
-    }
+  private toClientData(user: ValidatedUser): SimRoomClientData {
+    return {
+      userId: user.userId,
+      username: user.username,
+      code: user.code,
+      roleId: user.roleId,
+    };
   }
 
   /**
-   * Closes the room by clearing intervals, saving room state, stopping and disposing
-   * the simulation, and closing the WebSocket server.
-   *
-   * @returns {Promise<void>} A promise that resolves when the room is closed.
+   * Applies one sim-host request. Persistence and close are chained through a
+   * queue so the room's sockets never close before the final save is issued.
    */
-  private async closeRoom() {
-    if (this.closing) return;
-    this.closing = true;
-
-    try {
-      // Finish draws before saving so late asset loads cannot outlive this scene.
-      await this.drainActions();
-      await this.roomsService.saveRoomState(this.room.code);
-    } catch (error) {
-      this.closing = false;
-      this.scheduleClose();
-      throw error;
-    }
-
-    if (this.tickInterval) clearInterval(this.tickInterval);
-    if (this.savingInterval) clearInterval(this.savingInterval);
-    if (this.closeTimeout) clearTimeout(this.closeTimeout);
-    this.broadcast([{ type: ServerAction.CLOSED, payload: null }]);
-    this.simulation.dispose();
-    this.wss.close();
-  }
-
-  /**
-   * Executes an state update tick in the simulation room.
-   * If there are no clients connected, the tick is skipped.
-   * Retrieves the cursors and actions from the simulation and broadcasts the actions to the clients.
-   */
-  private tick() {
-    if (this.closing || this.clients.size === 0) {
-      return;
-    }
-
-    const cursors = Array.from(this.cursors.entries()).reduce((acc, [key, val]) => {
-      acc[key] = val;
-      return acc;
-    }, {});
-
-    const cursorsAction = this.actionBuilder.getCursorsAction(cursors);
-    const simActions = this.patchActionAssetURLs(this.actionBuilder.getSimActions(this.simulation.toState()));
-
-    this.clients.forEach((client, ws) => {
-      const actions = client.prepareMessage(cursorsAction, simActions);
-
-      if (actions.length > 0) {
-        SimulationRoom.logger.verbose(`Sending actions to [${client.code}]: ${JSON.stringify(actions)}`);
-        Channel.send(ws, actions);
-      }
-    });
-  }
-
-  /**
-   * Initializes the saving interval for the simulation room.
-   *
-   * @returns A NodeJS.Timeout object representing the interval.
-   */
-  private initSaving(gameId?: number, gameVersion?: number): NodeJS.Timeout {
-    SimulationRoom.logger.log('Saving interval started');
-    if (gameId && gameVersion) {
-      this.roomsService.saveRoomGameLoad(this.room.code, gameId, gameVersion).catch(e => {
-        SimulationRoom.logger.error(`Failed to save game load for room ${this.room.roomId}: ${e}`);
+  private onSimRequest(request: SimRoomRequest): void {
+    this.requestQueue = this.requestQueue
+      .then(() => this.applyRequest(request))
+      .catch(e => {
+        SimulationRoom.logger.error(`Room ${this.room.roomId} failed to apply ${request.kind}: ${e}`);
+        if (request.kind === 'save-final-state' && this.closing) {
+          // The final save failed: reopen the shutdown and retry later so the
+          // unsaved state stays available.
+          this.closing = false;
+          this.scheduleClose();
+        }
       });
-    }
-    return setInterval(async () => {
-      if (this.closing) return;
-      const simSave = this.simulation.toState();
-      const simUpdate = this.simulation.toStateUpdate(this.simSave);
-      if (simUpdate.actorStates?.length && simUpdate.actorStates.length > 0) {
-        SimulationRoom.logger.log(`Saving room ${this.room.roomId} update ${JSON.stringify(simUpdate)}`);
-        await this.roomsService.saveRoomProgressUpdate(this.room.code, simUpdate);
-      }
-      this.simSave = simSave;
-    }, this.room.savingDelay);
   }
 
-  /**
-   * Initializes the update interval for the simulation room.
-   *
-   * @returns A NodeJS.Timeout object representing the interval for the update process.
-   */
-  private initUpdate(): NodeJS.Timeout {
-    SimulationRoom.logger.log('Saving update started');
-    return setInterval(() => {
-      this.tick();
-    }, this.room.stateTickDelay);
+  private async applyRequest(request: SimRoomRequest): Promise<void> {
+    switch (request.kind) {
+      case 'state': {
+        const patchedState = this.assetUrlService.patchStateURLs(request.state, this.room.code);
+        const msg: MSG = [
+          {
+            type: ServerAction.STATE,
+            payload: {
+              ...patchedState,
+              downloadProgress: request.progress,
+            } satisfies SimulationState,
+          },
+        ];
+        if (request.target === null) {
+          this.broadcast(msg);
+        } else {
+          this.sendTo(request.target, msg);
+        }
+        return;
+      }
+      case 'broadcast':
+        this.broadcast(request.msgs);
+        return;
+      case 'send-to':
+        // Per-client messages are always server actions; the room proxy rewrites
+        // their asset URLs exactly like the initial STATE payload.
+        this.sendTo(request.code, this.patchActionAssetURLs(request.msgs as ServerActionMsg[]));
+        return;
+      case 'save-progress-update':
+        await this.roomsService.saveRoomProgressUpdate(this.room.code, request.update);
+        return;
+      case 'save-game-load':
+        await this.roomsService.saveRoomGameLoad(this.room.code, request.gameId, request.gameVersion);
+        return;
+      case 'save-final-state':
+        await this.roomsService.saveRoomState(this.room.code, request.save);
+        // The save is durable: let the host release the simulation and close.
+        this.handle.finalizeClose();
+        return;
+      case 'close-failed':
+        // The host could not finish shutdown: reopen the room lifecycle and
+        // retry once the room empties (or on an explicit close).
+        this.closing = false;
+        this.scheduleClose();
+        return;
+      case 'close-room':
+        this.handle.dispose();
+        this.wss.close();
+        return;
+      case 'ready':
+      case 'initialized':
+      case 'init-failed':
+        return;
+    }
   }
 
   /**
@@ -406,5 +273,14 @@ export class SimulationRoom {
         Channel.send(client, msg);
       }
     });
+  }
+
+  private sendTo(code: string, msg: MSG): void {
+    for (const [ws, user] of this.clients) {
+      if (user.code === code) {
+        Channel.send(ws, msg);
+        return;
+      }
+    }
   }
 }

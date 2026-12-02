@@ -35,11 +35,13 @@ export class Bag extends ServerBase<BagState> {
     }
     const slot = reserveSlot(this, state.containedObjects.length, true);
     this.updateState({ guid: state.guid, containedObjects: structuredClone(state.containedObjects.slice(0, -1)) });
+    this.scene.journal.mark(this.guid);
     try {
       return await spawnDrawnItem(this, child, clientId, pickHeight, () => {
         const containedObjects = [...this.toState().containedObjects];
         containedObjects.splice(restoreSlot(slot), 0, child);
         this.updateState({ guid: this.guid, containedObjects });
+        this.scene.journal.mark(this.guid);
       });
     } finally {
       releaseSlot(this, slot);
@@ -64,5 +66,6 @@ export class Bag extends ServerBase<BagState> {
     const containedObjects = structuredClone(this.toState().containedObjects);
     shuffleItems(containedObjects);
     this.updateState({ guid: this.guid, containedObjects });
+    this.scene.journal.mark(this.guid);
   }
 }
