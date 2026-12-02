@@ -12,7 +12,7 @@ export interface SimRoomHandle {
   onRequest: ((request: SimRoomRequest) => void) | undefined;
 
   init(command: Extract<SimRoomCommand, { kind: 'init' }>): Promise<void>;
-  clientJoined(client: SimRoomClientData): void;
+  clientJoined(client: SimRoomClientData, stateServed?: boolean): void;
   clientLeft(code: string): void;
   clientMessage(code: string, actions: ClientActionMsg[]): void;
   closeRoom(): void;

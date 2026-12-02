@@ -102,9 +102,11 @@ export class SimRoomHost {
     SimRoomHost.logger.log(`Simulation ${code} initialized.`);
   }
 
-  clientJoined(userId: number, username: string, code: string, roleId: number): void {
+  clientJoined(userId: number, username: string, code: string, roleId: number, stateServed?: boolean): void {
     this.clients.set(code, new Client({ userId, username, code, roleId }));
-    this.emitState(code);
+    // The facade already served a cached state for this join; sending another
+    // one would make the client rebuild the scene twice.
+    if (!stateServed) this.emitState(code);
   }
 
   clientLeft(code: string): void {
@@ -213,6 +215,7 @@ export class SimRoomHost {
 
   private emitState(target: string | null): void {
     if (!this.simulation) return;
+    SimRoomHost.logger.log(`Emitting state target=${target ?? 'all'}`);
     this.emit({
       kind: 'state',
       target,

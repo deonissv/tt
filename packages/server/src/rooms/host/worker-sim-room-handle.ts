@@ -54,8 +54,8 @@ export class WorkerSimRoomHandle implements SimRoomHandle {
     return this.initPromise;
   }
 
-  clientJoined(client: SimRoomClientData): void {
-    this.postMessage({ kind: 'client-joined', client });
+  clientJoined(client: SimRoomClientData, stateServed?: boolean): void {
+    this.postMessage({ kind: 'client-joined', client, stateServed });
   }
 
   clientLeft(code: string): void {

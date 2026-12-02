@@ -21,8 +21,8 @@ export class InProcessSimRoomHandle implements SimRoomHandle {
     return this.host.init(command.simSave, command.gameId, command.gameVersion);
   }
 
-  clientJoined(client: SimRoomClientData): void {
-    this.host.clientJoined(client.userId, client.username, client.code, client.roleId);
+  clientJoined(client: SimRoomClientData, stateServed?: boolean): void {
+    this.host.clientJoined(client.userId, client.username, client.code, client.roleId, stateServed);
   }
 
   clientLeft(code: string): void {

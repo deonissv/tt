@@ -27,7 +27,7 @@ export interface SimRoomClientData {
  */
 export type SimRoomCommand =
   | { kind: 'init'; simSave?: SimulationStateSave; gameId?: number; gameVersion?: number }
-  | { kind: 'client-joined'; client: SimRoomClientData }
+  | { kind: 'client-joined'; client: SimRoomClientData; stateServed?: boolean }
   | { kind: 'client-left'; code: string }
   | { kind: 'client-message'; code: string; actions: ClientActionMsg[] }
   | { kind: 'close-room' }

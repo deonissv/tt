@@ -16,6 +16,15 @@ import type { SimRoomClientData, SimRoomRequest } from './host/sim-room-protocol
 
 const EMPTY_ROOM_PERSIST_DELAY = 5 * 60 * 1000; // 5 minutes
 
+/** Interval between server-side WS pings; keeps proxy tunnels alive and probes liveness. */
+const SOCKET_PING_INTERVAL = 30 * 1000;
+/** A socket missing more than this many pings is a dead tunnel and is terminated. */
+const SOCKET_MISSED_PING_LIMIT = 2;
+
+interface PingProbe {
+  missedPings?: number;
+}
+
 /**
  * Transport facade for one simulation room (phase-2 split): owns the room's
  * WebSocket server, client identity map, and empty-room lifecycle, and
@@ -40,6 +49,8 @@ export class SimulationRoom {
 
   /** Serializes persistence/close requests so a room closes only after saving. */
   private requestQueue: Promise<void> = Promise.resolve();
+  private queueDepth = 0;
+  private pingInterval: NodeJS.Timeout | undefined;
 
   constructor(
     private readonly roomsService: RoomsService,
@@ -71,6 +82,7 @@ export class SimulationRoom {
    * Kept separate from the constructor so construction stays side-effect free.
    */
   listen(): void {
+    this.pingInterval = setInterval(() => this.pingSockets(), SOCKET_PING_INTERVAL);
     this.wss.on('connection', (ws: WebSocket) => {
       if (this.closing) {
         ws.close();
@@ -85,11 +97,34 @@ export class SimulationRoom {
       if (this.closeTimeout) clearTimeout(this.closeTimeout);
 
       this.clients.set(ws, user);
+      ws.on('pong', () => {
+        (ws as unknown as PingProbe).missedPings = 0;
+      });
 
       ws.onmessage = event => this.onMessage(event, user);
       ws.onclose = event => this.onClose(event);
 
       this.handle.clientJoined(this.toClientData(user));
+    });
+  }
+
+  /**
+   * Pings every connected socket and terminates dead tunnels: a quiet room
+   * produces no traffic, so a proxy-killed connection would otherwise go
+   * unnoticed by both ends until a send silently vanishes.
+   */
+  private pingSockets(): void {
+    this.wss.clients.forEach(ws => {
+      const probe = ws as unknown as PingProbe;
+      probe.missedPings = (probe.missedPings ?? 0) + 1;
+      if (probe.missedPings > SOCKET_MISSED_PING_LIMIT) {
+        SimulationRoom.logger.warn(
+          `Room ${this.room.roomId} terminating a socket after ${probe.missedPings} unanswered pings`,
+        );
+        ws.terminate(); // surfaces as 'close' -> onClose -> clientLeft
+        return;
+      }
+      ws.ping();
     });
   }
 
@@ -162,9 +197,21 @@ export class SimulationRoom {
    * queue so the room's sockets never close before the final save is issued.
    */
   private onSimRequest(request: SimRoomRequest): void {
+    const queuedAt = Date.now();
+    this.queueDepth++;
     this.requestQueue = this.requestQueue
-      .then(() => this.applyRequest(request))
+      .then(() => {
+        const waited = Date.now() - queuedAt;
+        this.queueDepth--;
+        if (waited > 5000) {
+          SimulationRoom.logger.warn(
+            `Room ${this.room.roomId} request ${request.kind} waited ${waited}ms in the request queue (depth ${this.queueDepth})`,
+          );
+        }
+        return this.applyRequest(request);
+      })
       .catch(e => {
+        this.queueDepth--;
         SimulationRoom.logger.error(`Room ${this.room.roomId} failed to apply ${request.kind}: ${e}`);
         if (request.kind === 'save-final-state' && this.closing) {
           // The final save failed: reopen the shutdown and retry later so the
@@ -221,6 +268,7 @@ export class SimulationRoom {
         this.scheduleClose();
         return;
       case 'close-room':
+        if (this.pingInterval) clearInterval(this.pingInterval);
         this.handle.dispose();
         this.wss.close();
         return;
@@ -275,11 +323,16 @@ export class SimulationRoom {
     });
   }
 
+  /**
+   * Sends to every socket registered for the client code. A client identity
+   * can own several live sockets (stability pollers, reconnect races), and
+   * first-match delivery would feed a stale one while the current connection
+   * starves.
+   */
   private sendTo(code: string, msg: MSG): void {
     for (const [ws, user] of this.clients) {
       if (user.code === code) {
         Channel.send(ws, msg);
-        return;
       }
     }
   }

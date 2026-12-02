@@ -27,6 +27,8 @@ interface FakeSocket {
   OPEN: number;
   send: (data: string) => void;
   close: () => void;
+  on: (event: string, listener: () => void) => void;
+  ping: () => void;
   onmessage?: (event: { target: FakeSocket; data: string }) => void;
   onclose?: (event: { target: FakeSocket }) => void;
 }
@@ -38,6 +40,8 @@ function fakeSocket(user?: ValidatedUser): FakeSocket {
     OPEN: 1,
     send: () => undefined,
     close: () => undefined,
+    on: () => undefined,
+    ping: () => undefined,
   };
 }
 

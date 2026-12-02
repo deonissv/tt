@@ -35,7 +35,13 @@ function handleCommand(command: SimRoomCommand): void {
       break;
     }
     case 'client-joined':
-      host?.clientJoined(command.client.userId, command.client.username, command.client.code, command.client.roleId);
+      host?.clientJoined(
+        command.client.userId,
+        command.client.username,
+        command.client.code,
+        command.client.roleId,
+        command.stateServed,
+      );
       break;
     case 'client-left':
       host?.clientLeft(command.code);
