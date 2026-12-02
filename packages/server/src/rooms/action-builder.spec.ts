@@ -350,6 +350,23 @@ describe('getActorPositionUpdate / getActorRotationUpdate / getActorScaleUpdate'
 });
 
 describe('sub-threshold drift', () => {
+  it('accumulates movement from journal snapshots without removing untouched actors', () => {
+    const builder = makeBuilder();
+    const stateAt = (x: number) => actorState({ transformation: { position: [x, 0, 0] } });
+    const untouched = { ...actorState(), guid: 'untouched' };
+    builder.getSimActions({ actorStates: [stateAt(0), untouched] });
+    const candidates = new Set(['actor']);
+    expect(builder.getSimActions({ actorStates: [stateAt(0.0004)] }, candidates)).toEqual([]);
+    expect(builder.getSimActions({ actorStates: [stateAt(0.0008)] }, candidates)).toEqual([]);
+    expect(builder.getSimActions({ actorStates: [stateAt(0.0012)] }, candidates)).toEqual([
+      { type: ServerAction.MOVE_ACTOR, payload: { guid: 'actor', position: [0.0012, 0, 0] } },
+    ]);
+    expect(builder.prevSimState!.actorStates).toContainEqual(untouched);
+    expect(builder.getSimActions({ actorStates: [] }, candidates)).toEqual([
+      { type: ServerAction.REMOVE_ACTOR, payload: 'actor' },
+    ]);
+  });
+
   it('skips unchanged snapshots without forgetting accumulated motion', () => {
     const builder = makeBuilder();
     const stateAt = (x: number, sleeping: boolean): SimulationStateSave => ({

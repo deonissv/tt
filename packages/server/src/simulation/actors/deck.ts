@@ -37,12 +37,14 @@ export class Deck extends ServerBase<DeckState> {
     const cards = structuredClone(faceUp ? state.cards.slice(0, -1) : state.cards.slice(1));
     const slot = reserveSlot(this, state.cards.length, faceUp);
     this.updateState({ guid: state.guid, cards });
+    this.scene.journal.mark(this.guid);
     this.model.scaling.y = cards.length;
     try {
       return await spawnDrawnItem(this, child, clientId, pickHeight, () => {
         const cards = [...this.toState().cards];
         cards.splice(restoreSlot(slot), 0, child);
         this.updateState({ guid: this.guid, cards });
+        this.scene.journal.mark(this.guid);
         this.model.scaling.y = cards.length;
       });
     } finally {
@@ -54,5 +56,6 @@ export class Deck extends ServerBase<DeckState> {
     const cards = structuredClone(this.toState().cards);
     shuffleItems(cards);
     this.updateState({ guid: this.guid, cards });
+    this.scene.journal.mark(this.guid);
   }
 }

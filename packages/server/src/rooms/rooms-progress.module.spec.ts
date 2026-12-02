@@ -5,21 +5,17 @@ import { authMockAdmin } from '../../test/authMock';
 import { useApp } from '../../test/useApp';
 import { useDatabaseMock } from '../../test/useDatabaseMock';
 import type { PrismaService } from '../prisma/prisma.service';
-import { RoomRegistry } from './room-registry';
 import { RoomsService } from './rooms.service';
-import type { SimulationRoom } from './simulation-room';
 
 describe('RoomsService', () => {
   useDatabaseMock();
   let prismaService: PrismaService;
   let app: INestApplication<Server>;
   let roomsService: RoomsService;
-  let roomRegistry: RoomRegistry;
 
   beforeAll(async () => {
     [app, prismaService] = await useApp();
     roomsService = app.get<RoomsService>(RoomsService);
-    roomRegistry = app.get(RoomRegistry);
   });
 
   afterAll(async () => {
@@ -314,13 +310,7 @@ describe('RoomsService', () => {
         },
       });
 
-      vi.spyOn(roomRegistry, 'get').mockReturnValue({
-        simulation: {
-          toState: () => simState2,
-        },
-      } as SimulationRoom);
-
-      await roomsService.saveRoomState('4dbab385-0a62-442c-a4b2-c22e8ae35cb7');
+      await roomsService.saveRoomState('4dbab385-0a62-442c-a4b2-c22e8ae35cb7', simState2);
 
       const roomProgressSave = await prismaService.roomProgressSave.findFirst({
         where: {

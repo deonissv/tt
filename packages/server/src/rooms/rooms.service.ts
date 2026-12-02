@@ -288,21 +288,19 @@ export class RoomsService {
    * Saves the state of a room.
    *
    * @param roomCode - The code of the room.
-   * @throws BadRequestException if the room or simulation room is not found.
+   * @param simSave - The simulation state to persist, produced by the room's
+   * sim host (in-process or in its worker thread).
+   * @throws BadRequestException if the room is not found.
    */
-  async saveRoomState(roomCode: string) {
+  async saveRoomState(roomCode: string, simSave: SimulationStateSave) {
     this.logger.log(`Saving state for room with code: ${roomCode}`);
 
     const room = await this.findRoomByCode(roomCode);
-    const simulationRoom = this.roomRegistry.get(roomCode);
 
-    if (!room || !simulationRoom) {
+    if (!room) {
       this.logger.warn(`Room not found with code: ${roomCode}`);
       throw new BadRequestException('Room not found');
     }
-
-    const simSave = simulationRoom.simulation.toState();
-    this.logger.log(`Simulation state generated for room with code: ${roomCode}`);
 
     await this.prismaService.roomProgress.create({
       data: {

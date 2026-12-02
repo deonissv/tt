@@ -14,7 +14,7 @@ import {
 
 import { SharedBase } from '@tt/actors';
 import type { SimulationSceneBase } from '@tt/simulation';
-import type { ActorBaseState } from '@tt/states';
+import type { ActorBaseState, ActorStateUpdate } from '@tt/states';
 import { alignToAxis, flip, move, pick, release, rotate } from '../behaviors/transform';
 
 // A hovered actor pursues its target orientation in small steps until this
@@ -58,7 +58,11 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
     this.body.shape!.material.restitution = 1;
     this.body.shape!.material.friction = 1;
 
-    this._scene.onAfterPhysicsObservable.add(() => this.updateTransformTarget());
+    const transformObserver = this._scene.onAfterPhysicsObservable.add(() => this.updateTransformTarget());
+    this.onDisposeObservable.add(() => {
+      this._scene.onAfterPhysicsObservable.remove(transformObserver);
+      this.scene.journal.mark(this.guid);
+    });
     this.body.setCollisionCallbackEnabled(true);
     this.body.disablePreStep = false;
     this._setTransformations(state.transformation);
@@ -68,6 +72,12 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
     this.flipOffset = this.getFlipOffset();
 
     if (state.locked) this.lock();
+    this.scene.journal.mark(this.guid);
+  }
+
+  override updateState(update: ActorStateUpdate): void {
+    super.updateState(update);
+    this.scene.journal.mark(this.guid);
   }
 
   private updateTransformTarget() {
@@ -147,6 +157,10 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
   }
 
   get sleeping(): boolean {
+    // A held actor is under active control (per-frame target transforms keep
+    // re-activating the body), so its activation bit would flap between
+    // poller samples; report it awake while held.
+    if (this.picked !== null) return false;
     // Babylon exposes startAsleep but not the current activation state. Keep
     // the Havok body lookup here so snapshots record real sleep, not velocity.
     const havok = global.havok as HavokPhysicsWithBindings;
@@ -160,6 +174,20 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
 
   getPickRotation(): Quaternion {
     return alignToAxis(this.absoluteRotationQuaternion, Vector3.Up());
+  }
+
+  /**
+   * Whether this actor can still produce a pose or state change on its own:
+   * held (target transform active) or physics still settling. Change tracking
+   * treats activity like a journal mark, with one trailing update after rest.
+   */
+  isActive(): boolean {
+    if (this.picked !== null || this.__targetPosition !== null || this.__targetRotation !== null) return true;
+
+    // Tiny velocities still accumulate visible motion. Only Havok sleep ends
+    // activity; a velocity cutoff can miss slow drift before the body sleeps.
+    if (this.body.getMotionType() === PhysicsMotionType.DYNAMIC) return !this.sleeping;
+    return this.body.getLinearVelocity().lengthSquared() > 0 || this.body.getAngularVelocity().lengthSquared() > 0;
   }
 
   pick(clientId: string, pickHeight: number) {

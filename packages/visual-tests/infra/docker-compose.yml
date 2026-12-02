@@ -32,6 +32,7 @@ services:
       JWT_SECRET: visual-test-only-secret
       PORT: '3000'
       SALT_ROUNDS: '1'
+      SIM_ROOM_MODE: ${SIM_ROOM_MODE:-worker}
       VITE_API_HOST: ${VISUAL_APP_ORIGIN:-http://web:8080}
       VITE_STATIC_HOST: ${VISUAL_APP_ORIGIN:-http://web:8080}
     healthcheck:

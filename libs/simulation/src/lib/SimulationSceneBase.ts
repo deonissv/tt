@@ -2,9 +2,14 @@ import { Scene } from '@babylonjs/core/scene';
 import { SharedBase } from '@tt/actors';
 import { UUIDv4 } from '@tt/utils';
 
+import { ActorChangeJournal } from './change-journal';
+
 const GET_GUID_ATTEMPTS = 1000000;
 export class SimulationSceneBase extends Scene {
   private readonly reservedGUIDs = new Set<string>();
+
+  /** Container-level change tracking; behavior functions mark written GUIDs. */
+  readonly journal = new ActorChangeJournal();
 
   private getUsedGUIDs(): Set<string> {
     return new Set([...this.actors.map(actor => actor.guid), ...this.reservedGUIDs]);
