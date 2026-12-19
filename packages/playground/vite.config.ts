@@ -13,7 +13,13 @@ const fullReloadAlways: Plugin = {
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react(), tsconfigPaths(), fullReloadAlways],
+  plugins: [
+    react(),
+    tsconfigPaths({
+      projects: [path.resolve(__dirname, 'tsconfig.app.json'), path.resolve(__dirname, '../../tsconfig.base.json')],
+    }),
+    fullReloadAlways,
+  ],
   resolve: {
     alias: {
       '@shared': path.resolve(__dirname, '../shared/src/'),

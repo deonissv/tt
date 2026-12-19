@@ -2,10 +2,10 @@
   "compilerOptions": {
     "types": ["vitest/globals"],
     "target": "es2022",
-    "module": "commonjs",
+    "module": "preserve",
     "incremental": true,
     "strict": true,
-    "moduleResolution": "node",
+    "moduleResolution": "bundler",
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
@@ -32,9 +32,8 @@
     "noFallthroughCasesInSwitch": true,
     "noImplicitAny": true,
 
-    "baseUrl": "./",
     "paths": {
-      "@tt/*": ["libs/*/src/index"],
+      "@tt/*": ["./libs/*/src/index"],
     }
   },
   "exclude": ["node_modules", "packages/**/dist", "libs/**/dist"],

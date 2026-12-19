@@ -1,4 +1,4 @@
-import type WebSocket from 'ws';
+import type { WebSocket, WebSocketServer } from 'ws';
 
 import type { Room } from '@prisma/client';
 import { Logger } from '@nestjs/common';
@@ -36,7 +36,7 @@ export class SimulationRoom {
   static readonly logger = new Logger('SimulationRoom');
 
   room: Room;
-  wss: WebSocket.Server;
+  wss: WebSocketServer;
   clients: Map<WebSocket, ValidatedUser>;
 
   closeTimeout: NodeJS.Timeout | undefined;
@@ -56,7 +56,7 @@ export class SimulationRoom {
   constructor(
     private readonly roomsService: RoomsService,
     private readonly assetUrlService: AssetUrlService,
-    wss: WebSocket.Server,
+    wss: WebSocketServer,
     room: Room,
     readonly handle: SimRoomHandle,
   ) {
