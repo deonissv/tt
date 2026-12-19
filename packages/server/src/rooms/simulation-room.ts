@@ -80,6 +80,7 @@ export class SimulationRoom {
       this.closeTransport(true);
       throw error;
     }
+    this.scheduleClose();
     SimulationRoom.logger.log(`Room ${this.room.roomId} initialized.`);
   }
 
@@ -101,6 +102,7 @@ export class SimulationRoom {
 
       const user = ws.user as ValidatedUser;
       if (this.closeTimeout) clearTimeout(this.closeTimeout);
+      this.closeTimeout = undefined;
 
       this.clients.set(ws, user);
       ws.on('pong', () => {

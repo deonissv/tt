@@ -629,6 +629,21 @@ describe('SimulationRoom (transport facade)', () => {
       expect(sim.engine.isDisposed).toBe(true);
     });
 
+    it('saves and disposes a room if nobody joins within five minutes of initialization', async () => {
+      vi.useFakeTimers();
+      await initRoomWithSim();
+
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 - 1);
+      expect(saveRoomState).not.toHaveBeenCalled();
+      expect(sim.scene.isDisposed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(saveRoomState).toHaveBeenCalledWith(roomTable.code, expect.anything());
+      expect(sim.scene.isDisposed).toBe(true);
+      expect(sim.engine.isDisposed).toBe(true);
+      await vi.waitFor(() => expect(registry.has(roomTable.code)).toBe(false));
+    });
+
     it('disposes the simulation when an empty room times out', async () => {
       vi.useFakeTimers();
       await initRoomWithSim();
