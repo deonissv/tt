@@ -1,4 +1,4 @@
-import type WebSocket from 'ws';
+import type { WebSocket, WebSocketServer } from 'ws';
 
 import type { Simulation } from '../simulation/simulation';
 import type { SimulationFactory } from '../simulation/simulation.factory';
@@ -25,7 +25,7 @@ const EMPTY_ROOM_PERSIST_DELAY = 5 * 60 * 1000; // 5 minutes
 export class SimulationRoom {
   room: Room;
   simulation: Simulation;
-  wss: WebSocket.Server;
+  wss: WebSocketServer;
   clients: Map<WebSocket, Client>;
 
   cursors: Map<string, CursorsPld[keyof CursorsPld]>;
@@ -53,7 +53,7 @@ export class SimulationRoom {
     private readonly assetUrlService: AssetUrlService,
     private readonly actionsHandler: ActionHandler,
     private readonly simulationFactory: SimulationFactory,
-    wss: WebSocket.Server,
+    wss: WebSocketServer,
     room: Room,
   ) {
     this.room = room;
