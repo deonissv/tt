@@ -49,6 +49,25 @@ describe('WorkerSimRoomHandle', () => {
     expect(request).toHaveBeenCalledWith({ kind: 'host-failed', message: 'bootstrap failed' });
   });
 
+  it('rejects initialization and reports a synchronous post failure only once', async () => {
+    const worker = Object.assign(new EventEmitter(), {
+      postMessage: vi.fn(() => {
+        throw new Error('post failed');
+      }),
+      terminate: vi.fn().mockResolvedValue(0),
+    });
+    const handle = new WorkerSimRoomHandle(worker);
+    const requests: SimRoomRequest[] = [];
+    handle.onRequest = request => requests.push(request);
+
+    await expect(handle.init({ kind: 'init' })).rejects.toThrow('post failed');
+    worker.emit('exit', 1);
+    handle.closeRoom();
+    expect(requests).toEqual([{ kind: 'host-failed', message: 'post failed' }]);
+    expect(worker.postMessage).toHaveBeenCalledOnce();
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+
   interface FakeWorker {
     handle: WorkerSimRoomHandle;
     received: SimRoomCommand[];

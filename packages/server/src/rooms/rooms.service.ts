@@ -16,6 +16,8 @@ import { SimulationRoomFactory } from './simulation-room.factory';
 export class RoomsService {
   private readonly logger = new Logger('RoomsService');
 
+  private readonly resuming = new Set<string>();
+
   constructor(
     private readonly prismaService: PrismaService,
     private readonly gameService: GamesService,
@@ -164,16 +166,35 @@ export class RoomsService {
    * @throws BadRequestException if the room is already started or not found.
    */
   async resumeRoom(roomCode: string): Promise<string> {
-    if (this.roomRegistry.has(roomCode)) {
+    if (this.isRoomBusy(roomCode)) {
       throw new BadRequestException('Room already started');
     }
 
     const room = await this.findRoomByCode(roomCode);
-
     if (!room) {
       throw new BadRequestException('Room not found');
     }
 
+    // PostgreSQL may resolve different UUID spellings to the same room.
+    // Recheck after lookup and reserve the canonical code before reading progress.
+    if (this.isRoomBusy(room.code)) {
+      throw new BadRequestException('Room already started');
+    }
+    this.resuming.add(room.code);
+    try {
+      return await this.loadAndStartRoom(room);
+    } finally {
+      this.resuming.delete(room.code);
+    }
+  }
+
+  private isRoomBusy(roomCode: string): boolean {
+    return (
+      this.resuming.has(roomCode) || this.roomRegistry.has(roomCode) || this.simulationRoomFactory.isDraining(roomCode)
+    );
+  }
+
+  private async loadAndStartRoom(room: Room): Promise<string> {
     const lastState = await this.getRoomLastState(room.roomId);
     const updates = await this.prismaService.roomProgressUpdate.findMany({
       where: {
@@ -366,7 +387,7 @@ export class RoomsService {
     }
     await this.policyControl.authorize(user, 'delete', 'Room', room);
 
-    if (this.roomRegistry.has(roomCode)) {
+    if (this.isRoomBusy(room.code)) {
       throw new BadRequestException('Room is running');
     }
 

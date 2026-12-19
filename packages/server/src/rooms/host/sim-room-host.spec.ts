@@ -3,6 +3,7 @@ import { Logger as NestLogger } from '@nestjs/common';
 import { ClientAction, ServerAction } from '@tt/actions';
 import { ActorType } from '@tt/states';
 import { getPhSim } from '../../../test/testUtils';
+import { ActionHandler } from '../../simulation/action-handler';
 import { SimulationFactory } from '../../simulation/simulation.factory';
 import { ServerBase, TileStack } from '../../simulation/actors';
 import { initHavok } from '../../utils';
@@ -87,13 +88,11 @@ describe('SimRoomHost', () => {
       sim.engine.runRenderLoop(() => sim.scene.render());
     }
 
-    host.clientJoined(ALICE.userId, ALICE.username, ALICE.code, ALICE.roleId);
+    host.clientJoined(ALICE);
 
     staticBox('box');
     staticStack('stack', 5);
 
-    host.simulation!.scene.journal.mark('box');
-    host.simulation!.scene.journal.mark('stack');
     vi.advanceTimersByTime(TICK_DELAY);
     requests.length = 0;
 
@@ -191,6 +190,45 @@ describe('SimRoomHost', () => {
     expect(sentActions(requests)).toContain(ServerAction.RERENDER_TILE_STACK);
   });
 
+  it('delivers one final pose after activity stops and skips subsequent idle snapshots', async () => {
+    const { host, runTicks, requests } = await buildHarness();
+    const sim = host.simulation!;
+    sim.engine.stopRenderLoop();
+    const box = sim.actors.find(actor => actor.guid === 'box')!;
+    vi.spyOn(box, 'isActive').mockReturnValueOnce(true).mockReturnValue(false);
+    runTicks(1);
+    requests.length = 0;
+
+    box.position.x = 7;
+    const snapshot = vi.spyOn(box, 'toState');
+    runTicks(3);
+
+    expect(snapshot).toHaveBeenCalledOnce();
+    expect(requests).toEqual([
+      {
+        kind: 'send-to',
+        code: ALICE.code,
+        msgs: [{ type: ServerAction.MOVE_ACTOR, payload: { guid: 'box', position: [7, 0, 0] } }],
+      },
+    ]);
+  });
+
+  it('coalesces repeated writes into one update with the latest stack size', async () => {
+    const { host, runTicks, requests } = await buildHarness();
+    const stack = host.simulation!.actors.find(actor => actor.guid === 'stack')!;
+    stack.updateState({ guid: stack.guid, size: 4 });
+    stack.updateState({ guid: stack.guid, size: 2 });
+    runTicks(2);
+
+    expect(requests).toEqual([
+      {
+        kind: 'send-to',
+        code: ALICE.code,
+        msgs: [{ type: ServerAction.RERENDER_TILE_STACK, payload: { guid: stack.guid, size: 2 } }],
+      },
+    ]);
+  });
+
   it('skips the save diff when nothing changed, persists one when it did', async () => {
     const { host, runTicks, runSaves, requests } = await buildHarness();
     const box = host.simulation!.actors.find(actor => actor.guid === 'box')!;
@@ -259,17 +297,11 @@ describe('SimRoomHost', () => {
     await host.init({ actorStates: [] });
     expect(requests.filter(request => request.kind === 'state' && request.target === null).length).toBe(1);
 
-    host.clientJoined(ALICE.userId, ALICE.username, ALICE.code, ALICE.roleId);
+    host.clientJoined(ALICE);
     expect(requests.filter(request => request.kind === 'state' && request.target === ALICE.code).length).toBe(1);
   });
 
   describe('shutdown', () => {
-    function hostDraw(host: SimRoomHost, pending: Promise<void>): void {
-      const handler = (host as unknown as { actionsHandler: { handlePickItem: (...args: unknown[]) => Promise<void> } })
-        .actionsHandler;
-      vi.spyOn(handler, 'handlePickItem').mockReturnValue(pending);
-    }
-
     it.each(['close', 'dispose'] as const)('cancels pending initialization on %s', async operation => {
       vi.useFakeTimers();
       const requests: SimRoomRequest[] = [];
@@ -335,7 +367,9 @@ describe('SimRoomHost', () => {
     it('waits for an in-flight draw before asking the room to save', async () => {
       const { host, requests } = await buildHarness();
       let finishDraw!: () => void;
-      hostDraw(host, new Promise<void>(resolve => (finishDraw = resolve)));
+      vi.spyOn(ActionHandler.prototype, 'handlePickItem').mockReturnValue(
+        new Promise<void>(resolve => (finishDraw = resolve)),
+      );
       host.clientMessage(ALICE.code, [{ type: ClientAction.PICK_ITEM, payload: 'bag' }]);
 
       host.closeRoom();
@@ -351,7 +385,9 @@ describe('SimRoomHost', () => {
     it('emits close-failed when the drain deadline passes and allows a later retry', async () => {
       const { host, requests } = await buildHarness();
       let finishDraw!: () => void;
-      hostDraw(host, new Promise<void>(resolve => (finishDraw = resolve)));
+      vi.spyOn(ActionHandler.prototype, 'handlePickItem').mockReturnValue(
+        new Promise<void>(resolve => (finishDraw = resolve)),
+      );
       host.clientMessage(ALICE.code, [{ type: ClientAction.PICK_ITEM, payload: 'bag' }]);
 
       host.closeRoom();

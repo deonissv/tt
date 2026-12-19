@@ -15,6 +15,11 @@ export class SimulationSceneBase extends Scene {
     return new Set([...this.actors.map(actor => actor.guid), ...this.reservedGUIDs]);
   }
 
+  /** Keep an existing save identity unavailable to newly spawned actors. */
+  reserveGUID(guid: string): void {
+    this.reservedGUIDs.add(guid);
+  }
+
   releaseGUID(guid: string): void {
     this.reservedGUIDs.delete(guid);
   }
@@ -22,7 +27,7 @@ export class SimulationSceneBase extends Scene {
   getUniqueGUID(preferredGUID?: string): string {
     const guids = this.getUsedGUIDs();
     if (preferredGUID !== undefined && !guids.has(preferredGUID)) {
-      this.reservedGUIDs.add(preferredGUID);
+      this.reserveGUID(preferredGUID);
       return preferredGUID;
     }
     if (guids.size > 999999) {
@@ -32,7 +37,7 @@ export class SimulationSceneBase extends Scene {
     for (let i = 0; i < GET_GUID_ATTEMPTS; i++) {
       const candidate = UUIDv4().slice(0, 6);
       if (!guids.has(candidate)) {
-        this.reservedGUIDs.add(candidate);
+        this.reserveGUID(candidate);
         return candidate;
       }
     }

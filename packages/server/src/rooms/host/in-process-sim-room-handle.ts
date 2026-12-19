@@ -22,7 +22,7 @@ export class InProcessSimRoomHandle implements SimRoomHandle {
   }
 
   clientJoined(client: SimRoomClientData, stateServed?: boolean): void {
-    this.host.clientJoined(client.userId, client.username, client.code, client.roleId, stateServed);
+    this.host.clientJoined(client, stateServed);
   }
 
   clientLeft(code: string): void {

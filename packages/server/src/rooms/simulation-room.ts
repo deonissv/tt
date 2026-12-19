@@ -51,6 +51,12 @@ export class SimulationRoom {
   /** Serializes persistence/close requests so a room closes only after saving. */
   private requestQueue: Promise<void> = Promise.resolve();
   private queueDepth = 0;
+
+  /** Once transport is disposed, no new requests can extend this queue. */
+  get persistenceSettled(): Promise<void> {
+    return this.requestQueue;
+  }
+
   private pingInterval: NodeJS.Timeout | undefined;
 
   constructor(
@@ -238,9 +244,7 @@ export class SimulationRoom {
         if (request.kind === 'save-final-state' && this.closing && !this.disposed) {
           // The final save failed: reopen the shutdown and retry later so the
           // unsaved state stays available.
-          this.closing = false;
-          this.handle.resumeRoom();
-          this.scheduleClose();
+          this.resumeRoom();
         }
       });
   }
@@ -293,9 +297,7 @@ export class SimulationRoom {
       case 'close-failed':
         // The host could not finish shutdown: reopen the room lifecycle and
         // retry once the room empties (or on an explicit close).
-        this.closing = false;
-        this.handle.resumeRoom();
-        this.scheduleClose();
+        this.resumeRoom();
         return;
       case 'close-room':
         this.closeTransport();
@@ -305,6 +307,12 @@ export class SimulationRoom {
       case 'init-failed':
         return;
     }
+  }
+
+  private resumeRoom(): void {
+    this.closing = false;
+    this.handle.resumeRoom();
+    this.scheduleClose();
   }
 
   private closeTransport(failed = false): void {
@@ -353,18 +361,8 @@ export class SimulationRoom {
     });
   }
 
-  /**
-   * Broadcasts a message to all connected clients, excluding the ones specified in the `exclude` parameter.
-   *
-   * @param msg - The message to broadcast.
-   * @param exclude - An optional array of WebSocket instances to exclude from the broadcast.
-   */
-  private broadcast(msg: MSG, exclude: WebSocket[] = []) {
-    this.wss.clients.forEach(client => {
-      if (!exclude.includes(client)) {
-        Channel.send(client, msg);
-      }
-    });
+  private broadcast(msg: MSG): void {
+    this.wss.clients.forEach(client => Channel.send(client, msg));
   }
 
   /**

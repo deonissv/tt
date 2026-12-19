@@ -10,6 +10,12 @@ import { SimRoomLauncher } from './host/sim-room-launcher';
 
 @Injectable()
 export class SimulationRoomFactory {
+  private readonly draining = new Set<string>();
+
+  isDraining(code: string): boolean {
+    return this.draining.has(code);
+  }
+
   constructor(
     private readonly assetUrlService: AssetUrlService,
     private readonly simRoomLauncher: SimRoomLauncher,
@@ -29,7 +35,12 @@ export class SimulationRoomFactory {
     simulationRoom.listen();
     this.roomRegistry.set(simulationRoom);
     wss.once('close', () => {
+      if (this.roomRegistry.get(room.code) !== simulationRoom) return;
       this.roomRegistry.delete(room.code);
+      // A failed worker closes sockets immediately, but its last database write
+      // can still commit. Keep the code unavailable until that write settles.
+      this.draining.add(room.code);
+      void simulationRoom.persistenceSettled.then(() => this.draining.delete(room.code));
     });
     return simulationRoom;
   }

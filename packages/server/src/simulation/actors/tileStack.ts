@@ -35,7 +35,6 @@ export class TileStack extends ServerBase<TileStackState> {
 
   private setSize(size: number): void {
     this.updateState({ guid: this.guid, size });
-    this.scene.journal.mark(this.guid);
     this.model.scaling.y = size;
     this.__collider.scaling.y = size;
     this._forceUpdate();

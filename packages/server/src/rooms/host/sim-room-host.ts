@@ -1,14 +1,14 @@
 import { Logger } from '@nestjs/common';
-import type { ClientActionMsg, CursorsPld, DownloadProgressPld, MSG, ServerActionMsg } from '@tt/actions';
+import type { ClientActionMsg, CursorsPld, DownloadProgressPld, ServerActionMsg } from '@tt/actions';
 import { ClientAction, ServerAction } from '@tt/actions';
-import type { SimulationStateSave, SimulationStateUpdate } from '@tt/states';
+import type { SimulationStateSave, UnknownActorState } from '@tt/states';
 
 import type { Simulation } from '../../simulation/simulation';
 import { ActionHandler } from '../../simulation/action-handler';
 import type { SimulationFactory } from '../../simulation/simulation.factory';
 import { ActionBuilder } from '../action-builder';
 import { Client } from '../client';
-import type { SimRoomConfig, SimRoomRequest } from './sim-room-protocol';
+import type { SimRoomClientData, SimRoomConfig, SimRoomRequest } from './sim-room-protocol';
 
 /** Shutdown waits at most this long for in-flight draws before giving up. */
 const ACTION_DRAIN_TIMEOUT = 30 * 1000;
@@ -31,6 +31,9 @@ export class SimRoomHost {
 
   savingInterval: NodeJS.Timeout | undefined;
   tickInterval: NodeJS.Timeout | undefined;
+
+  /** Missing assets must survive a save without appearing in live client state. */
+  private readonly unavailableActors: UnknownActorState[] = [];
 
   private readonly actionBuilder = new ActionBuilder();
   private readonly actionsHandler = new ActionHandler();
@@ -82,7 +85,8 @@ export class SimRoomHost {
       _actorState => {
         this.downloadProgress.succeeded++;
       },
-      _actorState => {
+      actorState => {
+        this.unavailableActors.push(actorState);
         this.downloadProgress.failed++;
       },
     );
@@ -91,6 +95,8 @@ export class SimRoomHost {
       simulation.dispose();
       return;
     }
+    // A draw must not reuse a GUID that will reappear in the final save.
+    for (const actor of this.unavailableActors) simulation.scene.reserveGUID(actor.guid);
     this.simulation = simulation;
     SimRoomHost.logger.log(`Room ${code} starting`);
     this.simulation.start();
@@ -113,11 +119,9 @@ export class SimRoomHost {
     SimRoomHost.logger.log(`Simulation ${code} initialized.`);
   }
 
-  clientJoined(userId: number, username: string, code: string, roleId: number, stateServed?: boolean): void {
-    if (!this.clients.has(code)) this.clients.set(code, new Client({ userId, username, code, roleId }));
-    // The facade already served a cached state for this join; sending another
-    // one would make the client rebuild the scene twice.
-    if (!stateServed) this.emitState(code);
+  clientJoined(client: SimRoomClientData, stateServed = false): void {
+    if (!this.clients.has(client.code)) this.clients.set(client.code, new Client(client));
+    if (!stateServed) this.emitState(client.code);
   }
 
   clientLeft(code: string): void {
@@ -170,7 +174,11 @@ export class SimRoomHost {
           this.finalizeClose();
           return;
         }
-        this.emit({ kind: 'save-final-state', save: this.simulation.toState() });
+        const save = this.simulation.toState();
+        if (this.unavailableActors.length) {
+          save.actorStates = [...(save.actorStates ?? []), ...this.unavailableActors];
+        }
+        this.emit({ kind: 'save-final-state', save });
       },
       error => {
         SimRoomHost.logger.error(`Room ${this.config.code} shutdown drain failed: ${error}`);
@@ -265,7 +273,7 @@ export class SimRoomHost {
   private tick(): void {
     const simActions = this.computeSimActions();
     if (this.clients.size === 0) return;
-    const cursorsAction = this.actionBuilder.getCursorsAction(this.plainCursors());
+    const cursorsAction = this.actionBuilder.getCursorsAction(Object.fromEntries(this.cursors));
     if (!cursorsAction && simActions.length === 0) {
       return;
     }
@@ -274,7 +282,7 @@ export class SimRoomHost {
       const actions = client.prepareMessage(cursorsAction, simActions);
       if (actions.length > 0) {
         SimRoomHost.logger.verbose(`Sending actions to [${client.code}]: ${JSON.stringify(actions)}`);
-        this.emit({ kind: 'send-to', code: client.code, msgs: actions satisfies MSG });
+        this.emit({ kind: 'send-to', code: client.code, msgs: actions });
       }
     });
   }
@@ -288,22 +296,18 @@ export class SimRoomHost {
   private computeSimActions(): ServerActionMsg[] {
     if (!this.simulation) return [];
 
-    const touched = this.simulation.scene.journal.drain();
-    const active = new Set(this.simulation.actors.filter(actor => actor.isActive()).map(actor => actor.guid));
-
-    const candidates = new Set<string>([...touched, ...active, ...this.lastActiveGuids]);
+    const candidates = new Set(this.simulation.scene.journal.drain());
+    const active = new Set<string>();
+    for (const actor of this.simulation.actors) {
+      if (!actor.isActive()) continue;
+      active.add(actor.guid);
+      candidates.add(actor.guid);
+    }
+    for (const guid of this.lastActiveGuids) candidates.add(guid);
     this.lastActiveGuids = active;
     if (candidates.size === 0) return [];
     this.changedSinceSave = true;
     return this.actionBuilder.getSimActions(this.simulation.toState(candidates), candidates);
-  }
-
-  private plainCursors(): CursorsPld {
-    const cursors: CursorsPld = {};
-    for (const [key, val] of this.cursors.entries()) {
-      cursors[key] = val;
-    }
-    return cursors;
   }
 
   /** Advances the durable baseline, or marks a failed save for retry. */
@@ -329,14 +333,13 @@ export class SimRoomHost {
 
     const simSave = this.simulation.toState();
     const simUpdate = this.simulation.toStateUpdate(this.simSave);
-    if (simUpdate.actorStates?.length && simUpdate.actorStates.length > 0) {
+    this.changedSinceSave = false;
+    if (simUpdate.actorStates?.length) {
       SimRoomHost.logger.log(`Saving room ${this.config.code} update ${JSON.stringify(simUpdate)}`);
       this.pendingSave = simSave;
-      this.changedSinceSave = false;
-      this.emit({ kind: 'save-progress-update', update: simUpdate satisfies SimulationStateUpdate });
+      this.emit({ kind: 'save-progress-update', update: simUpdate });
       return;
     }
     this.simSave = simSave;
-    this.changedSinceSave = false;
   }
 }

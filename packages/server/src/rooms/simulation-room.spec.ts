@@ -12,10 +12,11 @@ import type { ActorState, SimulationStateSave } from '@tt/states';
 import { ActorType } from '@tt/states';
 import { getPhSim } from '../../test/testUtils';
 import type { ValidatedUser } from '../auth/validated-user';
+import { ActionHandler } from '../simulation/action-handler';
 import { ServerBase } from '../simulation/actors';
 import { SimulationFactory } from '../simulation/simulation.factory';
 import { initHavok } from '../utils';
-import type { ActionBuilder } from './action-builder';
+import { ActionBuilder } from './action-builder';
 import { AssetUrlService } from './asset-url.service';
 import { InMemoryRoomRegistry, RoomRegistry } from './room-registry';
 import { RoomsService } from './rooms.service';
@@ -145,13 +146,6 @@ describe('SimulationRoom (transport facade)', () => {
     });
   }
 
-  /** Delays container draws so shutdown has an in-flight action to wait for. */
-  function mockHostDraw(host: InProcessSimRoomHandle['host'], pending: Promise<void>): void {
-    const handler = (host as unknown as { actionsHandler: { handlePickItem: (...args: unknown[]) => Promise<void> } })
-      .actionsHandler;
-    vi.spyOn(handler, 'handlePickItem').mockReturnValue(pending);
-  }
-
   describe('factory.create', () => {
     it('produces a room with no clients', () => {
       expect(room.clients.size).toBe(0);
@@ -279,6 +273,21 @@ describe('SimulationRoom (transport facade)', () => {
       expect(clientLeft).toHaveBeenCalledExactlyOnceWith(user.code);
       expect(host.clients.has(user.code)).toBe(false);
       expect(host.cursors.has(user.code)).toBe(false);
+    });
+
+    it('targets every socket for the same user without sending to other users', async () => {
+      await initRoomWithSim();
+      const first = connect(user);
+      const second = connect(user);
+      const other = connect(otherUser);
+      const sends = [first, second, other].map(socket => vi.spyOn(socket, 'send'));
+      const msgs = [{ type: ServerAction.REMOVE_ACTOR, payload: 'pawn' }] satisfies ServerActionMsg[];
+
+      room.handle.onRequest?.({ kind: 'send-to', code: user.code, msgs });
+
+      expect(sends[0]).toHaveBeenCalledExactlyOnceWith(JSON.stringify(msgs));
+      expect(sends[1]).toHaveBeenCalledExactlyOnceWith(JSON.stringify(msgs));
+      expect(sends[2]).not.toHaveBeenCalled();
     });
 
     it('forgets the client cursor on close', async () => {
@@ -467,16 +476,11 @@ describe('SimulationRoom (transport facade)', () => {
     it('ignores messages while the room is closing', async () => {
       await initRoom();
       const socket = connect(user);
-      const host = (room.handle as InProcessSimRoomHandle).host;
 
       sendClose(socket);
       expect(room.isClosing).toBe(true);
 
-      const handleActions = vi.spyOn(
-        (host as unknown as { actionsHandler: { handleActions: (...args: unknown[]) => Promise<void> } })
-          .actionsHandler,
-        'handleActions',
-      );
+      const handleActions = vi.spyOn(room.handle, 'clientMessage');
       socket.onmessage?.({
         target: socket,
         data: JSON.stringify([{ type: ClientAction.ROLL, payload: 'die-1' }]),
@@ -501,12 +505,7 @@ describe('SimulationRoom (transport facade)', () => {
     it('saves only once and ignores new work throughout shutdown', async () => {
       await initRoomWithSim();
       const socket = connect(user);
-      const host = (room.handle as InProcessSimRoomHandle).host;
-      const handleActions = vi.spyOn(
-        (host as unknown as { actionsHandler: { handleActions: (...args: unknown[]) => Promise<void> } })
-          .actionsHandler,
-        'handleActions',
-      );
+      const handleActions = vi.spyOn(room.handle, 'clientMessage');
       let finishSaving!: () => void;
       saveRoomState.mockReturnValue(new Promise<void>(resolve => (finishSaving = resolve)));
 
@@ -538,10 +537,9 @@ describe('SimulationRoom (transport facade)', () => {
     it('waits for an in-flight draw before saving and disposing the simulation', async () => {
       await initRoomWithSim();
       const socket = connect(user);
-      const host = (room.handle as InProcessSimRoomHandle).host;
       let finishDraw!: () => void;
       const pending = new Promise<void>(resolve => (finishDraw = resolve));
-      mockHostDraw(host, pending);
+      vi.spyOn(ActionHandler.prototype, 'handlePickItem').mockReturnValue(pending);
 
       socket.onmessage?.({
         target: socket,
@@ -563,7 +561,9 @@ describe('SimulationRoom (transport facade)', () => {
       const socket = connect(user);
       const host = (room.handle as InProcessSimRoomHandle).host;
       let finishDraw!: () => void;
-      mockHostDraw(host, new Promise<void>(resolve => (finishDraw = resolve)));
+      vi.spyOn(ActionHandler.prototype, 'handlePickItem').mockReturnValue(
+        new Promise<void>(resolve => (finishDraw = resolve)),
+      );
 
       socket.onmessage?.({
         target: socket,
@@ -668,7 +668,6 @@ describe('SimulationRoom (transport facade)', () => {
         service.patchStateURLs(item, roomCode),
       );
       await initRoomWithSim();
-      const host = (room.handle as InProcessSimRoomHandle).host;
       const socket = fakeSocket(user);
       const send = vi.spyOn(socket, 'send');
       room.wss.emit('connection', socket);
@@ -705,11 +704,8 @@ describe('SimulationRoom (transport facade)', () => {
         model: { meshURL: service.getAssetURL(state.model.meshURL, ROOM_CODE) },
       };
 
-      const actionBuilder = (host as unknown as { actionBuilder: ActionBuilder }).actionBuilder;
-      vi.spyOn(actionBuilder, 'getSimActions').mockReturnValue(actions);
-      host.simulation!.scene.journal.mark('actor');
-      // The async timer form lets the room's request queue settle before the
-      // send assertions, matching how production messages flow.
+      vi.spyOn(ActionBuilder.prototype, 'getSimActions').mockReturnValue(actions);
+      sim.scene.journal.mark('actor');
       await vi.advanceTimersByTimeAsync(roomTable.stateTickDelay);
 
       // First send is the join-time STATE payload; the tick message follows it.

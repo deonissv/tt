@@ -43,7 +43,11 @@ serializable boundary (actor-architecture phase-2; constraints C2/C7 in
   advances the baseline only on success; failures retry on the next save
   interval, including in idle rooms. Changes during a pending save remain dirty.
 - RoomsService.saveRoomState takes the save content explicitly; the host
-  produces it on close.
+  produces it on close. Actors that failed to load keep their GUIDs and
+  original saved state in the final snapshot. They stay out of live updates.
+- Within one server process, a resume reserves the canonical room code
+  before reading progress. Concurrent starts are rejected until the room
+  closes and all writes from the previous host settle.
 - A failed final save or action drain resumes the host's sync/save timers
   before the facade accepts more actions. Shutdown can then be retried.
 - Worker startup errors and unexpected exits close the room's sockets and
