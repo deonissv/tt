@@ -16,6 +16,9 @@ export default defineConfig({
       exclude: ['**/node_modules/**', '**/stryker-setup-*.js'],
       module: { type: 'es6' },
     }),
-    tsconfigPaths(),
+    tsconfigPaths({
+      root: __dirname,
+      projects: ['./tsconfig.base.json', './packages/client/tsconfig.app.json'],
+    }),
   ],
 });

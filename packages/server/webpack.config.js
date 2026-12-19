@@ -59,7 +59,7 @@ module.exports = env => {
         'node_modules',
       ],
       extensions: ['.tsx', '.ts', '.js'],
-      plugins: [new TsconfigPathsPlugin({ configFile: tsconfig })],
+      plugins: [new TsconfigPathsPlugin({ configFile: path.resolve(rootDir, 'tsconfig.base.json') })],
     },
     plugins: [
       new webpack.IgnorePlugin({
