@@ -46,10 +46,12 @@ export class Simulation extends SimulationBase {
     return await this.actorBuilder.buildTable(tableState);
   }
 
-  toState(): SimulationStateSave {
+  toState(guids?: ReadonlySet<string>): SimulationStateSave {
     return {
       ...this.initialState,
-      actorStates: this.actors.map(actor => ({ ...actor.toState(), sleeping: actor.sleeping }) as UnknownActorState),
+      actorStates: this.actors
+        .filter(actor => !guids || guids.has(actor.guid))
+        .map(actor => ({ ...actor.toState(), sleeping: actor.sleeping }) as UnknownActorState),
     };
   }
 }
