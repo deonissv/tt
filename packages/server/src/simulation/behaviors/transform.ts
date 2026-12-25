@@ -55,8 +55,6 @@ export function release(actor: ServerBase): void {
   actor.picked = null;
   actor.pickHeight = 0;
   actor.__targetPosition = null;
-  // The target rotation is only consumed while held; clear it so the actor
-  // becomes inactive (and stops diffing) once physics settles.
   actor.__targetRotation = null;
   actor.__hoverAnchor = null;
   actor.body.setCollisionCallbackEnabled(true);

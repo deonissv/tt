@@ -2,13 +2,13 @@ import { CreateBox, Logger, PhysicsMotionType, Vector3 } from '@babylonjs/core';
 import { Logger as NestLogger } from '@nestjs/common';
 import { ClientAction, ServerAction } from '@tt/actions';
 import { ActorType } from '@tt/states';
-import { getPhSim } from '../../../test/testUtils';
-import { ActionHandler } from '../../simulation/action-handler';
-import { SimulationFactory } from '../../simulation/simulation.factory';
-import { ServerBase, TileStack } from '../../simulation/actors';
-import { initHavok } from '../../utils';
-import { SimRoomHost } from './sim-room-host';
-import type { SimRoomRequest } from './sim-room-protocol';
+import { getPhSim } from '../../test/testUtils';
+import { ActionHandler } from '../simulation/action-handler';
+import { SimulationFactory } from '../simulation/simulation.factory';
+import { ServerBase, TileStack } from '../simulation/actors';
+import { initHavok } from '../utils';
+import { SimulationSession } from './simulation-session';
+import type { SimulationSessionRequest } from './simulation-session-protocol';
 
 const TICK_DELAY = 33;
 const SAVE_DELAY = 1000;
@@ -33,8 +33,8 @@ function staticStack(guid: string, size: number): TileStack {
   return stack;
 }
 
-describe('SimRoomHost', () => {
-  let activeHost: SimRoomHost | undefined;
+describe('SimulationSession', () => {
+  let activeSession: SimulationSession | undefined;
 
   beforeAll(async () => {
     Logger.LogLevels = 0;
@@ -43,52 +43,47 @@ describe('SimRoomHost', () => {
   });
 
   afterEach(() => {
-    activeHost?.dispose();
-    activeHost = undefined;
+    activeSession?.dispose();
+    activeSession = undefined;
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
   interface Harness {
-    host: SimRoomHost;
-    requests: SimRoomRequest[];
+    session: SimulationSession;
+    requests: SimulationSessionRequest[];
     runTicks: (count: number) => void;
     runSaves: (count: number) => void;
   }
 
-  /**
-   * Boots a host over a real physics sim holding a never-falling box and a
-   * tile stack, one connected client, and requests collected in an array.
-   * Seeds the sync baseline with one tick so later diffs behave like a warm
-   * room.
-   */
   async function buildHarness(): Promise<Harness> {
     vi.useFakeTimers();
-    const requests: SimRoomRequest[] = [];
+    const requests: SimulationSessionRequest[] = [];
     const sim = getPhSim();
     vi.spyOn(SimulationFactory.prototype, 'create').mockResolvedValue(sim);
 
-    const host = new SimRoomHost(
+    const session = new SimulationSession(
       { roomId: 1, code: 'room-h', authorId: 1, savingDelay: SAVE_DELAY, stateTickDelay: TICK_DELAY },
       new SimulationFactory(),
       request => requests.push(request),
     );
-    activeHost = host;
-    await host.init({
-      actorStates: [
-        { type: ActorType.ACTOR, guid: 'box', name: 'box', model: { meshURL: '' } },
-        { type: ActorType.TILE_STACK, guid: 'stack', name: 'stack', tileType: 0, faceURL: 'face.png', size: 5 },
-      ],
+    activeSession = session;
+    await session.init({
+      kind: 'init',
+      simSave: {
+        actorStates: [
+          { type: ActorType.ACTOR, guid: 'box', name: 'box', model: { meshURL: '' } },
+          { type: ActorType.TILE_STACK, guid: 'stack', name: 'stack', tileType: 0, faceURL: 'face.png', size: 5 },
+        ],
+      },
     });
 
-    // Babylon ≥7.54 never reports headless meshes ready, so SimulationBase.start
-    // stays gated behind executeWhenReady and physics would never step. Run the
-    // loop directly so the harness steps deterministically under fake timers.
+    // Headless meshes can leave Babylon waiting for readiness under fake timers.
     if (sim.engine.activeRenderLoops.length === 0) {
       sim.engine.runRenderLoop(() => sim.scene.render());
     }
 
-    host.clientJoined(ALICE);
+    session.dispatch({ kind: 'client-joined', joinId: 1, client: ALICE });
 
     staticBox('box');
     staticStack('stack', 5);
@@ -103,27 +98,26 @@ describe('SimRoomHost', () => {
     };
 
     return {
-      host,
+      session,
       requests,
       runTicks: count => runTimers(count, TICK_DELAY),
       runSaves: count => runTimers(count, SAVE_DELAY),
     };
   }
 
-  function sentActions(requests: SimRoomRequest[]): (ClientAction | ServerAction)[] {
+  function sentActions(requests: SimulationSessionRequest[]): (ClientAction | ServerAction)[] {
     return requests.filter(request => request.kind === 'send-to').flatMap(request => request.msgs.map(msg => msg.type));
   }
 
-  function saveUpdates(requests: SimRoomRequest[]): SimRoomRequest[] {
+  function saveUpdates(requests: SimulationSessionRequest[]): SimulationSessionRequest[] {
     return requests.filter(request => request.kind === 'save-progress-update');
   }
 
   it('skips the state diff while the room is untouched and at rest', async () => {
-    const { host, runTicks, requests } = await buildHarness();
-    // Consume the trailing activity tick and initial periodic save.
+    const { session, runTicks, requests } = await buildHarness();
     vi.advanceTimersByTime(SAVE_DELAY);
-    const snapshot = vi.spyOn(host.simulation!, 'toState');
-    const actorSnapshots = host.simulation!.actors.map(actor => vi.spyOn(actor, 'toState'));
+    const snapshot = vi.spyOn(session.simulation!, 'toState');
+    const actorSnapshots = session.simulation!.actors.map(actor => vi.spyOn(actor, 'toState'));
     requests.length = 0;
 
     runTicks(5);
@@ -136,9 +130,9 @@ describe('SimRoomHost', () => {
   });
 
   it('snapshots only the changed actor and journals creation and removal', async () => {
-    const { host, runTicks, requests } = await buildHarness();
-    const stack = host.simulation!.actors.find(actor => actor.guid === 'stack')!;
-    const box = host.simulation!.actors.find(actor => actor.guid === 'box')!;
+    const { session, runTicks, requests } = await buildHarness();
+    const stack = session.simulation!.actors.find(actor => actor.guid === 'stack')!;
+    const box = session.simulation!.actors.find(actor => actor.guid === 'box')!;
     runTicks(2);
     const boxSnapshot = vi.spyOn(box, 'toState');
     stack.updateState({ guid: 'stack', size: 3 });
@@ -156,31 +150,40 @@ describe('SimRoomHost', () => {
   });
 
   it('diffs actors written through the behavior path and stops once they rest', async () => {
-    const { host, runTicks, requests } = await buildHarness();
-    const box = host.simulation!.actors.find(actor => actor.guid === 'box')!;
+    const { session, runTicks, requests } = await buildHarness();
+    const box = session.simulation!.actors.find(actor => actor.guid === 'box')!;
 
-    host.clientMessage(ALICE.code, [{ type: ClientAction.PICK_ACTOR, payload: 'box' }]);
-    host.clientMessage(ALICE.code, [{ type: ClientAction.MOVE_ACTOR, payload: { guid: 'box', position: [2, 3] } }]);
-    runTicks(3); // held: the body follows the drag target, ticks keep diffing it
-    host.clientMessage(ALICE.code, [{ type: ClientAction.RELEASE_ACTOR, payload: 'box' }]);
+    session.dispatch({
+      kind: 'client-message',
+      code: ALICE.code,
+      actions: [{ type: ClientAction.PICK_ACTOR, payload: 'box' }],
+    });
+    session.dispatch({
+      kind: 'client-message',
+      code: ALICE.code,
+      actions: [{ type: ClientAction.MOVE_ACTOR, payload: { guid: 'box', position: [2, 3] } }],
+    });
+    runTicks(3);
+    session.dispatch({
+      kind: 'client-message',
+      code: ALICE.code,
+      actions: [{ type: ClientAction.RELEASE_ACTOR, payload: 'box' }],
+    });
     runTicks(2);
 
     expect(sentActions(requests)).toContain(ServerAction.MOVE_ACTOR);
 
-    // A dynamic actor settles under friction; this kinematic fixture only
-    // rests once its residual drag velocity is gone.
     box.body.setLinearVelocity(Vector3.Zero());
     box.body.setAngularVelocity(Vector3.Zero());
 
     requests.length = 0;
-    // No writes and at rest: the loop must stop diffing entirely.
     runTicks(5);
     expect(sentActions(requests)).toEqual([]);
   });
 
   it('journals direct state updates through the actor mutation method', async () => {
-    const { host, runTicks, requests } = await buildHarness();
-    const stack = host.simulation!.actors.find(actor => actor.guid === 'stack') as TileStack;
+    const { session, runTicks, requests } = await buildHarness();
+    const stack = session.simulation!.actors.find(actor => actor.guid === 'stack') as TileStack;
 
     runTicks(2);
     expect(sentActions(requests)).not.toContain(ServerAction.RERENDER_TILE_STACK);
@@ -191,8 +194,8 @@ describe('SimRoomHost', () => {
   });
 
   it('delivers one final pose after activity stops and skips subsequent idle snapshots', async () => {
-    const { host, runTicks, requests } = await buildHarness();
-    const sim = host.simulation!;
+    const { session, runTicks, requests } = await buildHarness();
+    const sim = session.simulation!;
     sim.engine.stopRenderLoop();
     const box = sim.actors.find(actor => actor.guid === 'box')!;
     vi.spyOn(box, 'isActive').mockReturnValueOnce(true).mockReturnValue(false);
@@ -214,8 +217,8 @@ describe('SimRoomHost', () => {
   });
 
   it('coalesces repeated writes into one update with the latest stack size', async () => {
-    const { host, runTicks, requests } = await buildHarness();
-    const stack = host.simulation!.actors.find(actor => actor.guid === 'stack')!;
+    const { session, runTicks, requests } = await buildHarness();
+    const stack = session.simulation!.actors.find(actor => actor.guid === 'stack')!;
     stack.updateState({ guid: stack.guid, size: 4 });
     stack.updateState({ guid: stack.guid, size: 2 });
     runTicks(2);
@@ -230,10 +233,10 @@ describe('SimRoomHost', () => {
   });
 
   it('skips the save diff when nothing changed, persists one when it did', async () => {
-    const { host, runTicks, runSaves, requests } = await buildHarness();
-    const box = host.simulation!.actors.find(actor => actor.guid === 'box')!;
+    const { session, runTicks, runSaves, requests } = await buildHarness();
+    const box = session.simulation!.actors.find(actor => actor.guid === 'box')!;
 
-    runSaves(1); // baseline save: init marks the room dirty, diff is empty
+    runSaves(1);
     requests.length = 0;
 
     runTicks(3);
@@ -241,7 +244,7 @@ describe('SimRoomHost', () => {
     expect(saveUpdates(requests)).toEqual([]);
 
     box.body.setTargetTransform(new Vector3(2, 0, 0), box.absoluteRotationQuaternion);
-    runTicks(3); // the body reaches the target, pose changed
+    runTicks(3);
     box.body.setLinearVelocity(Vector3.Zero());
     box.body.setAngularVelocity(Vector3.Zero());
     runSaves(1);
@@ -250,34 +253,36 @@ describe('SimRoomHost', () => {
   });
 
   it('waits for persistence and retains changes made while a save is in flight', async () => {
-    const { host, runTicks, runSaves, requests } = await buildHarness();
-    const box = host.simulation!.actors.find(actor => actor.guid === 'box')!;
-    host.simulation!.engine.stopRenderLoop();
-    for (const actor of host.simulation!.actors) vi.spyOn(actor, 'isActive').mockReturnValue(false);
+    const { session, runTicks, runSaves, requests } = await buildHarness();
+    const box = session.simulation!.actors.find(actor => actor.guid === 'box')!;
+    session.simulation!.engine.stopRenderLoop();
+    for (const actor of session.simulation!.actors) vi.spyOn(actor, 'isActive').mockReturnValue(false);
     const moveBox = (x: number) => {
       box.position.x = x;
-      host.simulation!.scene.journal.mark(box.guid);
+      session.simulation!.scene.journal.mark(box.guid);
       runTicks(1);
     };
     runSaves(1);
-    const baseline = structuredClone(host.simSave);
+    const baseline = structuredClone(session.simSave);
     moveBox(2);
     runSaves(1);
     expect(saveUpdates(requests)).toHaveLength(1);
-    expect(host.simSave).toEqual(baseline);
+    expect(session.simSave).toEqual(baseline);
 
     moveBox(4);
     runSaves(3);
     expect(saveUpdates(requests)).toHaveLength(1);
 
-    host.progressSaved(true);
-    expect(host.simSave?.actorStates?.find(actor => actor.guid === 'box')?.transformation?.position).toEqual([2, 0, 0]);
+    session.dispatch({ kind: 'progress-saved', success: true });
+    expect(session.simSave?.actorStates?.find(actor => actor.guid === 'box')?.transformation?.position).toEqual([
+      2, 0, 0,
+    ]);
     runSaves(1);
     expect(saveUpdates(requests)).toHaveLength(2);
     expect(saveUpdates(requests)[1]).toMatchObject({
       update: { actorStates: [{ guid: 'box', transformation: { position: [4, 0, 0] } }] },
     });
-    host.progressSaved(true);
+    session.dispatch({ kind: 'progress-saved', success: true });
     requests.length = 0;
     runSaves(2);
     expect(saveUpdates(requests)).toEqual([]);
@@ -285,68 +290,107 @@ describe('SimRoomHost', () => {
 
   it('emits the initial state broadcast and per-join state', async () => {
     vi.useFakeTimers();
-    const requests: SimRoomRequest[] = [];
+    const requests: SimulationSessionRequest[] = [];
     vi.spyOn(SimulationFactory.prototype, 'create').mockResolvedValue(getPhSim());
-    const host = new SimRoomHost(
+    const session = new SimulationSession(
       { roomId: 1, code: 'room-h', authorId: 1, savingDelay: SAVE_DELAY, stateTickDelay: TICK_DELAY },
       new SimulationFactory(),
       request => requests.push(request),
     );
-    activeHost = host;
+    activeSession = session;
 
-    await host.init({ actorStates: [] });
-    expect(requests.filter(request => request.kind === 'state' && request.target === null).length).toBe(1);
+    await session.init({ kind: 'init', simSave: { actorStates: [] } });
+    expect(requests.filter(request => request.kind === 'state' && request.throughJoinId === 0).length).toBe(1);
 
-    host.clientJoined(ALICE);
-    expect(requests.filter(request => request.kind === 'state' && request.target === ALICE.code).length).toBe(1);
+    session.dispatch({ kind: 'client-joined', joinId: 1, client: ALICE });
+    expect(requests.filter(request => request.kind === 'state' && request.throughJoinId === 1).length).toBe(1);
   });
 
   describe('shutdown', () => {
     it.each(['close', 'dispose'] as const)('cancels pending initialization on %s', async operation => {
       vi.useFakeTimers();
-      const requests: SimRoomRequest[] = [];
+      const requests: SimulationSessionRequest[] = [];
       const sim = getPhSim();
       const start = vi.spyOn(sim, 'start');
       let finishLoading!: (value: typeof sim) => void;
       vi.spyOn(SimulationFactory.prototype, 'create').mockReturnValue(
         new Promise(resolve => (finishLoading = resolve)),
       );
-      const host = new SimRoomHost(
+      const session = new SimulationSession(
         { roomId: 1, code: 'room-h', authorId: 1, savingDelay: SAVE_DELAY, stateTickDelay: TICK_DELAY },
         new SimulationFactory(),
         request => requests.push(request),
       );
-      activeHost = host;
-      const initialized = host.init();
+      activeSession = session;
+      const initialized = session.init({ kind: 'init' });
 
       if (operation === 'close') {
-        host.closeRoom();
+        session.dispatch({ kind: 'close-room' });
         await vi.advanceTimersByTimeAsync(0);
         expect(requests).toEqual([
           { kind: 'broadcast', msgs: [{ type: ServerAction.CLOSED, payload: null }] },
           { kind: 'close-room' },
         ]);
       } else {
-        host.dispose();
+        session.dispose();
       }
       requests.length = 0;
       finishLoading(sim);
       await initialized;
-      host.resumeRoom();
+      session.dispatch({ kind: 'resume-room' });
 
       expect(start).not.toHaveBeenCalled();
       expect(sim.scene.isDisposed).toBe(true);
       expect(sim.engine.isDisposed).toBe(true);
-      expect(host.tickInterval).toBeUndefined();
-      expect(host.savingInterval).toBeUndefined();
+      expect(session.tickInterval).toBeUndefined();
+      expect(session.savingInterval).toBeUndefined();
+      expect(requests).toEqual([]);
+    });
+
+    it('releases the simulation once and ignores commands after disposal', async () => {
+      const { session, requests } = await buildHarness();
+      const dispose = vi.spyOn(session.simulation!, 'dispose');
+
+      session.dispose();
+      session.dispose();
+      session.dispatch({ kind: 'client-joined', joinId: 1, client: ALICE });
+
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(requests).toEqual([]);
+    });
+
+    it('allows shutdown to be retried after a final snapshot fails', async () => {
+      const { session, requests } = await buildHarness();
+      const simulation = session.simulation;
+      if (!simulation) throw new Error('Missing simulation');
+      vi.spyOn(simulation, 'toState').mockImplementationOnce(() => {
+        throw new Error('Snapshot failed');
+      });
+
+      session.dispatch({ kind: 'close-room' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toEqual([{ kind: 'close-failed', message: 'Snapshot failed' }]);
+      expect(simulation.scene.isDisposed).toBe(false);
+
+      session.dispatch({ kind: 'resume-room' });
+      session.dispatch({ kind: 'close-room' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests.at(-1)?.kind).toBe('save-final-state');
+    });
+
+    it('cancels a pending final snapshot when the session is disposed', async () => {
+      const { session, requests } = await buildHarness();
+      session.dispatch({ kind: 'close-room' });
+      session.dispose();
+      await vi.advanceTimersByTimeAsync(0);
       expect(requests).toEqual([]);
     });
 
     it('asks the room to save before disposing the simulation', async () => {
-      const { host, requests } = await buildHarness();
-      const sim = host.simulation!;
+      const { session, requests } = await buildHarness();
+      const sim = session.simulation!;
 
-      host.closeRoom();
+      session.dispatch({ kind: 'close-room' });
       await vi.advanceTimersByTimeAsync(0);
 
       const saveIndex = requests.findIndex(request => request.kind === 'save-final-state');
@@ -356,7 +400,7 @@ describe('SimRoomHost', () => {
       expect(saveRequest.save.actorStates?.length).toBeGreaterThan(0);
       expect(sim.scene.isDisposed).toBe(false);
 
-      host.finalizeClose();
+      session.dispatch({ kind: 'finalize-close' });
 
       expect(requests[saveIndex + 1].kind).toBe('broadcast');
       expect(requests[saveIndex + 2].kind).toBe('close-room');
@@ -365,14 +409,18 @@ describe('SimRoomHost', () => {
     });
 
     it('waits for an in-flight draw before asking the room to save', async () => {
-      const { host, requests } = await buildHarness();
+      const { session, requests } = await buildHarness();
       let finishDraw!: () => void;
       vi.spyOn(ActionHandler.prototype, 'handlePickItem').mockReturnValue(
         new Promise<void>(resolve => (finishDraw = resolve)),
       );
-      host.clientMessage(ALICE.code, [{ type: ClientAction.PICK_ITEM, payload: 'bag' }]);
+      session.dispatch({
+        kind: 'client-message',
+        code: ALICE.code,
+        actions: [{ type: ClientAction.PICK_ITEM, payload: 'bag' }],
+      });
 
-      host.closeRoom();
+      session.dispatch({ kind: 'close-room' });
       await vi.advanceTimersByTimeAsync(0);
       expect(requests.filter(request => request.kind === 'save-final-state').length).toBe(0);
 
@@ -383,25 +431,29 @@ describe('SimRoomHost', () => {
     });
 
     it('emits close-failed when the drain deadline passes and allows a later retry', async () => {
-      const { host, requests } = await buildHarness();
+      const { session, requests } = await buildHarness();
       let finishDraw!: () => void;
       vi.spyOn(ActionHandler.prototype, 'handlePickItem').mockReturnValue(
         new Promise<void>(resolve => (finishDraw = resolve)),
       );
-      host.clientMessage(ALICE.code, [{ type: ClientAction.PICK_ITEM, payload: 'bag' }]);
+      session.dispatch({
+        kind: 'client-message',
+        code: ALICE.code,
+        actions: [{ type: ClientAction.PICK_ITEM, payload: 'bag' }],
+      });
 
-      host.closeRoom();
+      session.dispatch({ kind: 'close-room' });
       await vi.advanceTimersByTimeAsync(30 * 1000);
       expect(requests.filter(request => request.kind === 'save-final-state').length).toBe(0);
       expect(requests.filter(request => request.kind === 'close-failed').length).toBe(1);
-      expect(host.simulation!.scene.isDisposed).toBe(false);
+      expect(session.simulation!.scene.isDisposed).toBe(false);
 
       finishDraw();
       await vi.advanceTimersByTimeAsync(0);
       requests.length = 0;
 
-      host.resumeRoom();
-      host.closeRoom();
+      session.dispatch({ kind: 'resume-room' });
+      session.dispatch({ kind: 'close-room' });
       await vi.advanceTimersByTimeAsync(0);
       expect(requests.filter(request => request.kind === 'save-final-state').length).toBe(1);
     });

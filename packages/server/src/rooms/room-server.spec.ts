@@ -20,10 +20,10 @@ import { ActionBuilder } from './action-builder';
 import { AssetUrlService } from './asset-url.service';
 import { InMemoryRoomRegistry, RoomRegistry } from './room-registry';
 import { RoomsService } from './rooms.service';
-import type { SimulationRoom } from './simulation-room';
-import { SimulationRoomFactory } from './simulation-room.factory';
-import type { InProcessSimRoomHandle } from './host/in-process-sim-room-handle';
-import { SimRoomLauncher } from './host/sim-room-launcher';
+import type { RoomServer } from './room-server';
+import { RoomServerFactory } from './room-server.factory';
+import type { SimulationSessionRequest } from '../simulation-session/simulation-session-protocol';
+import type { SimulationSession } from '../simulation-session/simulation-session';
 
 interface FakeSocket {
   user?: ValidatedUser;
@@ -51,22 +51,22 @@ function fakeSocket(user?: ValidatedUser): FakeSocket {
   };
 }
 
-describe('SimulationRoom (transport facade)', () => {
+describe('RoomServer (transport facade)', () => {
   const user: ValidatedUser = { userId: 1, username: 'alice', code: 'alice-code', roleId: 0 };
   const otherUser: ValidatedUser = { userId: 2, username: 'bob', code: 'bob-code', roleId: 0 };
 
-  let factory: SimulationRoomFactory;
+  let factory: RoomServerFactory;
   let registry: RoomRegistry;
   let roomsService: RoomsService;
   let saveRoomState: ReturnType<typeof vi.fn>;
   let simulationFactory: SimulationFactory;
   let roomTable: Room;
-  let room: SimulationRoom;
+  let room: RoomServer;
   let assetUrlService: AssetUrlService;
 
   beforeAll(async () => {
-    Logger.LogLevels = 0; // silence BabylonJS
-    NestLogger.overrideLogger(false); // silence the room/sim Nest loggers
+    Logger.LogLevels = 0;
+    NestLogger.overrideLogger(false);
     await initHavok();
   });
 
@@ -74,8 +74,7 @@ describe('SimulationRoom (transport facade)', () => {
     saveRoomState = vi.fn();
     const moduleRef = await Test.createTestingModule({
       providers: [
-        SimulationRoomFactory,
-        SimRoomLauncher,
+        RoomServerFactory,
         SimulationFactory,
         { provide: RoomRegistry, useClass: InMemoryRoomRegistry },
         { provide: AssetUrlService, useValue: { patchStateURLs: (state: unknown) => state } },
@@ -91,7 +90,7 @@ describe('SimulationRoom (transport facade)', () => {
     }).compile();
 
     assetUrlService = moduleRef.get(AssetUrlService);
-    factory = moduleRef.get(SimulationRoomFactory);
+    factory = moduleRef.get(RoomServerFactory);
     registry = moduleRef.get(RoomRegistry);
     simulationFactory = moduleRef.get(SimulationFactory);
     roomsService = moduleRef.get(RoomsService);
@@ -121,16 +120,13 @@ describe('SimulationRoom (transport facade)', () => {
     return socket;
   }
 
-  /** Installs a physics sim through the factory seam, as production would. */
   async function initRoom(save: SimulationStateSave = { actorStates: [] }): Promise<void> {
     vi.spyOn(simulationFactory, 'create').mockResolvedValue(getPhSim());
     await room.init(save);
   }
 
-  /** The simulation installed by {@link initRoomWithSim}. */
   let sim: ReturnType<typeof getPhSim>;
 
-  /** Like {@link initRoom} but keeps the simulation reachable for assertions. */
   async function initRoomWithSim(save: SimulationStateSave = { actorStates: [] }): Promise<void> {
     sim = getPhSim();
     vi.spyOn(sim, 'start').mockImplementation(() => undefined);
@@ -138,7 +134,6 @@ describe('SimulationRoom (transport facade)', () => {
     await room.init(save);
   }
 
-  /** Author close, the only client-triggered shutdown path. */
   function sendClose(socket: FakeSocket) {
     socket.onmessage?.({
       target: socket,
@@ -151,11 +146,11 @@ describe('SimulationRoom (transport facade)', () => {
       expect(room.clients.size).toBe(0);
     });
 
-    it('produces an in-process host with no clients or cursors', () => {
-      const handle = room.handle as InProcessSimRoomHandle;
-      expect(handle.host.clients.size).toBe(0);
-      expect(handle.host.cursors.size).toBe(0);
-      expect(handle.host.downloadProgress).toEqual({ total: 0, loaded: 0, succeeded: 0, failed: 0 });
+    it('produces an in-process session with no clients or cursors', () => {
+      const handle = room.handle as SimulationSession;
+      expect(handle.clients.size).toBe(0);
+      expect(handle.cursors.size).toBe(0);
+      expect(handle.downloadProgress).toEqual({ total: 0, loaded: 0, succeeded: 0, failed: 0 });
     });
 
     it('starts listening on its websocket server', () => {
@@ -173,11 +168,11 @@ describe('SimulationRoom (transport facade)', () => {
       expect(connected.code).toBe(user.code);
     });
 
-    it('registers the client identity in the sim host', () => {
+    it('registers the client identity in the session', () => {
       connect(user);
 
-      const host = (room.handle as InProcessSimRoomHandle).host;
-      expect(host.clients.has(user.code)).toBe(true);
+      const session = room.handle as SimulationSession;
+      expect(session.clients.has(user.code)).toBe(true);
     });
 
     it('wires message and close handlers onto the socket', () => {
@@ -245,22 +240,22 @@ describe('SimulationRoom (transport facade)', () => {
       vi.useFakeTimers();
       await initRoomWithSim();
       const first = connect(user);
-      const host = (room.handle as InProcessSimRoomHandle).host;
-      const identity = host.clients.get(user.code);
+      const session = room.handle as SimulationSession;
+      const identity = session.clients.get(user.code);
       const second = connect(user);
-      const clientLeft = vi.spyOn(room.handle, 'clientLeft');
-      host.cursors.set(user.code, [1, 2]);
+      const dispatch = vi.spyOn(room.handle, 'dispatch');
+      session.cursors.set(user.code, [1, 2]);
 
       first.onclose?.({ target: first });
 
-      expect(clientLeft).not.toHaveBeenCalled();
-      expect(host.clients.get(user.code)).toBe(identity);
-      expect(host.cursors.get(user.code)).toEqual([1, 2]);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(session.clients.get(user.code)).toBe(identity);
+      expect(session.cursors.get(user.code)).toEqual([1, 2]);
       second.onmessage?.({
         target: second,
         data: JSON.stringify([{ type: ClientAction.CURSOR, payload: [3, 4] }]),
       });
-      expect(host.cursors.get(user.code)).toEqual([3, 4]);
+      expect(session.cursors.get(user.code)).toEqual([3, 4]);
       const send = vi.spyOn(second, 'send');
       new ServerBase(
         { type: ActorType.ACTOR, guid: 'box', name: 'box', model: { meshURL: '' } },
@@ -270,9 +265,78 @@ describe('SimulationRoom (transport facade)', () => {
       expect(send).toHaveBeenCalled();
 
       second.onclose?.({ target: second });
-      expect(clientLeft).toHaveBeenCalledExactlyOnceWith(user.code);
-      expect(host.clients.has(user.code)).toBe(false);
-      expect(host.cursors.has(user.code)).toBe(false);
+      expect(dispatch).toHaveBeenLastCalledWith({ kind: 'client-left', code: user.code });
+      expect(session.clients.has(user.code)).toBe(false);
+      expect(session.cursors.has(user.code)).toBe(false);
+    });
+
+    it('sends a second tab its snapshot without resetting the first tab', async () => {
+      await initRoomWithSim();
+      const first = vi.spyOn(connect(user), 'send');
+      const second = fakeSocket(user);
+      const send = vi.spyOn(second, 'send');
+      room.wss.emit('connection', second);
+
+      expect(first).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledOnce();
+      expect(JSON.parse(send.mock.calls[0][0])).toMatchObject([{ type: ServerAction.STATE }]);
+    });
+
+    it('ignores a delayed snapshot and updates from a previous connection of the same player', async () => {
+      await initRoomWithSim();
+      const deliver = room.handle.onRequest;
+      const replies: SimulationSessionRequest[] = [];
+      room.handle.onRequest = request => replies.push(request);
+      const old = connect(user);
+      old.onclose?.({ target: old });
+      const current = connect(user);
+      const send = vi.spyOn(current, 'send');
+
+      deliver?.(replies[0]);
+      deliver?.({ kind: 'send-to', code: user.code, msgs: [{ type: ServerAction.REMOVE_ACTOR, payload: 'stale' }] });
+      expect(send).not.toHaveBeenCalled();
+
+      deliver?.(replies[1]);
+      expect(send).toHaveBeenCalledOnce();
+      expect(JSON.parse(send.mock.calls[0][0])).toMatchObject([{ type: ServerAction.STATE }]);
+    });
+
+    it('delivers a cursor updated just before another player joins', async () => {
+      vi.useFakeTimers();
+      await initRoomWithSim();
+      const existing = connect(user);
+      existing.onmessage?.({
+        target: existing,
+        data: JSON.stringify([{ type: ClientAction.CURSOR, payload: [3, 4] }]),
+      });
+      const send = vi.spyOn(connect(otherUser), 'send');
+      await vi.advanceTimersByTimeAsync(roomTable.stateTickDelay);
+
+      expect(send).toHaveBeenCalledOnce();
+      expect(JSON.parse(send.mock.calls[0][0])).toEqual([
+        { type: ServerAction.CURSORS, payload: { [user.code]: [3, 4] } },
+      ]);
+    });
+
+    it('delivers a spawn between ticks exactly once to existing and joining players', async () => {
+      vi.useFakeTimers();
+      await initRoomWithSim();
+      const existing = vi.spyOn(connect(user), 'send');
+      new ServerBase(
+        { type: ActorType.ACTOR, guid: 'box', name: 'box', model: { meshURL: '' } },
+        CreateBox('box', {}, sim.scene),
+      );
+      const joining = fakeSocket(otherUser);
+      const send = vi.spyOn(joining, 'send');
+      room.wss.emit('connection', joining);
+      await vi.advanceTimersByTimeAsync(roomTable.stateTickDelay);
+
+      expect(existing).toHaveBeenCalledOnce();
+      expect(JSON.parse(existing.mock.calls[0][0])).toMatchObject([{ type: ServerAction.SPAWN_ACTOR }]);
+      expect(JSON.parse(send.mock.calls[0][0])).toMatchObject([
+        { type: ServerAction.STATE, payload: { actorStates: [{ guid: 'box' }] } },
+      ]);
+      expect(send).toHaveBeenCalledOnce();
     });
 
     it('targets every socket for the same user without sending to other users', async () => {
@@ -293,12 +357,12 @@ describe('SimulationRoom (transport facade)', () => {
     it('forgets the client cursor on close', async () => {
       await initRoom();
       const socket = connect(user);
-      const host = (room.handle as InProcessSimRoomHandle).host;
-      host.cursors.set(user.code, [1, 2]);
+      const session = room.handle as SimulationSession;
+      session.cursors.set(user.code, [1, 2]);
 
       socket.onclose?.({ target: socket });
 
-      expect(host.cursors.has(user.code)).toBe(false);
+      expect(session.cursors.has(user.code)).toBe(false);
     });
 
     it('releases the actor a disconnecting client holds', async () => {
@@ -313,13 +377,13 @@ describe('SimulationRoom (transport facade)', () => {
         target: socket,
         data: JSON.stringify([{ type: ClientAction.PICK_ACTOR, payload: 'box' }]),
       });
-      const host = (room.handle as InProcessSimRoomHandle).host;
-      const box = host.simulation!.actors.find(actor => actor.guid === 'box');
+      const session = room.handle as SimulationSession;
+      const box = session.simulation!.actors.find(actor => actor.guid === 'box');
       expect(box?.picked).toBe(user.code);
 
       socket.onclose?.({ target: socket });
 
-      expect(host.simulation!.actors.find(actor => actor.guid === 'box')?.picked).toBeNull();
+      expect(session.simulation!.actors.find(actor => actor.guid === 'box')?.picked).toBeNull();
     });
 
     it('leaves actors held by other clients alone when one disconnects', async () => {
@@ -335,8 +399,8 @@ describe('SimulationRoom (transport facade)', () => {
         target: otherSocket,
         data: JSON.stringify([{ type: ClientAction.PICK_ACTOR, payload: 'box' }]),
       });
-      const host = (room.handle as InProcessSimRoomHandle).host;
-      const box = host.simulation!.actors.find(actor => actor.guid === 'box');
+      const session = room.handle as SimulationSession;
+      const box = session.simulation!.actors.find(actor => actor.guid === 'box');
       expect(box?.picked).toBe(otherUser.code);
 
       socket.onclose?.({ target: socket });
@@ -375,11 +439,11 @@ describe('SimulationRoom (transport facade)', () => {
         data: JSON.stringify([{ type: ClientAction.CURSOR, payload: [3, 4] }]),
       });
 
-      const host = (room.handle as InProcessSimRoomHandle).host;
-      expect(host.cursors.get(user.code)).toEqual([3, 4]);
+      const session = room.handle as SimulationSession;
+      expect(session.cursors.get(user.code)).toEqual([3, 4]);
     });
 
-    it('forwards game actions to the sim host', async () => {
+    it('forwards game actions to the session', async () => {
       await initRoom();
       new ServerBase(
         { type: ActorType.ACTOR, guid: 'box', name: 'box', model: { meshURL: '' } },
@@ -392,13 +456,13 @@ describe('SimulationRoom (transport facade)', () => {
         data: JSON.stringify([{ type: ClientAction.PICK_ACTOR, payload: 'box' }]),
       });
 
-      const host = (room.handle as InProcessSimRoomHandle).host;
-      expect(host.simulation!.actors.find(actor => actor.guid === 'box')?.picked).toBe(user.code);
+      const session = room.handle as SimulationSession;
+      expect(session.simulation!.actors.find(actor => actor.guid === 'box')?.picked).toBe(user.code);
     });
 
     it('closes the room when its author sends CLOSE', async () => {
       await initRoom();
-      const socket = connect(user); // user.userId === roomTable.authorId -> allowed to close
+      const socket = connect(user);
 
       socket.onmessage?.({
         target: socket,
@@ -411,7 +475,7 @@ describe('SimulationRoom (transport facade)', () => {
 
     it('ignores CLOSE from a non-author client', async () => {
       await initRoom();
-      const socket = connect(otherUser); // not the author
+      const socket = connect(otherUser);
 
       socket.onmessage?.({
         target: socket,
@@ -462,9 +526,9 @@ describe('SimulationRoom (transport facade)', () => {
         await initialized;
         expect(start).not.toHaveBeenCalled();
         expect(sim.scene.isDisposed).toBe(true);
-        const host = (room.handle as InProcessSimRoomHandle).host;
-        expect(host.tickInterval).toBeUndefined();
-        expect(host.savingInterval).toBeUndefined();
+        const session = room.handle as SimulationSession;
+        expect(session.tickInterval).toBeUndefined();
+        expect(session.savingInterval).toBeUndefined();
       } finally {
         socket.terminate();
         finishLoading(sim);
@@ -480,12 +544,12 @@ describe('SimulationRoom (transport facade)', () => {
       sendClose(socket);
       expect(room.isClosing).toBe(true);
 
-      const handleActions = vi.spyOn(room.handle, 'clientMessage');
+      const dispatch = vi.spyOn(room.handle, 'dispatch');
       socket.onmessage?.({
         target: socket,
         data: JSON.stringify([{ type: ClientAction.ROLL, payload: 'die-1' }]),
       });
-      expect(handleActions).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
     });
 
     it('closes the socket of a client connecting while the room is closing', async () => {
@@ -505,7 +569,7 @@ describe('SimulationRoom (transport facade)', () => {
     it('saves only once and ignores new work throughout shutdown', async () => {
       await initRoomWithSim();
       const socket = connect(user);
-      const handleActions = vi.spyOn(room.handle, 'clientMessage');
+      const dispatch = vi.spyOn(room.handle, 'dispatch');
       let finishSaving!: () => void;
       saveRoomState.mockReturnValue(new Promise<void>(resolve => (finishSaving = resolve)));
 
@@ -521,7 +585,7 @@ describe('SimulationRoom (transport facade)', () => {
 
       await vi.waitFor(() => expect(saveRoomState).toHaveBeenCalledTimes(1));
       expect(sim.scene.isDisposed).toBe(false);
-      expect(handleActions).not.toHaveBeenCalled();
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith({ kind: 'close-room' });
       expect(closeSpy).toHaveBeenCalledOnce();
       expect(room.clients.size).toBe(1);
 
@@ -555,11 +619,20 @@ describe('SimulationRoom (transport facade)', () => {
       expect(saveRoomState).toHaveBeenCalledOnce();
     });
 
-    it('allows retries after a pending draw exceeds the shutdown deadline', async () => {
+    it.each([false, true])('allows retries after a draw timeout with stalled persistence = %s', async stalled => {
       vi.useFakeTimers();
       await initRoomWithSim();
       const socket = connect(user);
-      const host = (room.handle as InProcessSimRoomHandle).host;
+      const session = room.handle as SimulationSession;
+      let finishSaving: (() => void) | undefined;
+      if (stalled) {
+        const pending = new Promise<void>(resolve => {
+          finishSaving = resolve;
+        });
+        vi.spyOn(roomsService, 'saveRoomProgressUpdate').mockReturnValueOnce(pending);
+        room.handle.onRequest?.({ kind: 'save-progress-update', update: {} });
+        await vi.advanceTimersByTimeAsync(0);
+      }
       let finishDraw!: () => void;
       vi.spyOn(ActionHandler.prototype, 'handlePickItem').mockReturnValue(
         new Promise<void>(resolve => (finishDraw = resolve)),
@@ -573,11 +646,12 @@ describe('SimulationRoom (transport facade)', () => {
       await vi.advanceTimersByTimeAsync(30 * 1000);
       expect(sim.scene.isDisposed).toBe(false);
       expect(saveRoomState).not.toHaveBeenCalled();
-      expect(host.tickInterval).toBeDefined();
-      expect(host.savingInterval).toBeDefined();
+      expect(session.tickInterval).toBeDefined();
+      expect(session.savingInterval).toBeDefined();
       connect(otherUser);
       expect(room.clients.size).toBe(2);
 
+      finishSaving?.();
       finishDraw();
       await vi.advanceTimersByTimeAsync(0);
       sendClose(socket);
@@ -617,9 +691,9 @@ describe('SimulationRoom (transport facade)', () => {
       await vi.waitFor(() => expect(saveRoomState).toHaveBeenCalledOnce());
       expect(registry.get(roomTable.code)).toBe(room);
       expect(sim.scene.isDisposed).toBe(false);
-      const host = (room.handle as InProcessSimRoomHandle).host;
-      expect(host.tickInterval).toBeDefined();
-      expect(host.savingInterval).toBeDefined();
+      const session = room.handle as SimulationSession;
+      expect(session.tickInterval).toBeDefined();
+      expect(session.savingInterval).toBeDefined();
 
       sendClose(socket);
 
@@ -708,7 +782,6 @@ describe('SimulationRoom (transport facade)', () => {
       sim.scene.journal.mark('actor');
       await vi.advanceTimersByTimeAsync(roomTable.stateTickDelay);
 
-      // First send is the join-time STATE payload; the tick message follows it.
       expect(send).toHaveBeenCalledTimes(2);
       const patched = JSON.parse(send.mock.calls[1][0]) as ServerActionMsg[];
       expect(patched).toEqual([
@@ -738,6 +811,31 @@ describe('SimulationRoom (transport facade)', () => {
   });
 
   describe('periodic persistence', () => {
+    it('saves a release just before the deadline without consuming the next player update', async () => {
+      vi.useFakeTimers();
+      await initRoomWithSim();
+      const box = new ServerBase(
+        { type: ActorType.ACTOR, guid: 'box', name: 'box', model: { meshURL: '' } },
+        CreateBox('box', {}, sim.scene),
+      );
+      vi.spyOn(box, 'isActive').mockReturnValue(false);
+      const socket = connect(user);
+      const send = vi.spyOn(socket, 'send');
+      const save = vi.spyOn(roomsService, 'saveRoomProgressUpdate');
+      await vi.advanceTimersByTimeAsync(2 * roomTable.savingDelay - 1);
+
+      box.pick(user.code, 1);
+      box.rotateCW(Math.PI / 2);
+      box.release();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(save).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(roomTable.stateTickDelay);
+      expect(send).toHaveBeenCalledOnce();
+      expect(JSON.parse(send.mock.calls[0][0])).toContainEqual(
+        expect.objectContaining({ type: ServerAction.ROTATE_ACTOR }),
+      );
+    });
+
     it('retries failed progress from the durable baseline even after the room becomes idle', async () => {
       vi.useFakeTimers();
       await initRoomWithSim();
@@ -747,8 +845,8 @@ describe('SimulationRoom (transport facade)', () => {
       );
       vi.spyOn(box, 'isActive').mockReturnValue(false);
       await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
-      const host = (room.handle as InProcessSimRoomHandle).host;
-      const baseline = structuredClone(host.simSave);
+      const session = room.handle as SimulationSession;
+      const baseline = structuredClone(session.simSave);
       const save = vi.spyOn(roomsService, 'saveRoomProgressUpdate');
       save.mockRejectedValueOnce(new Error('database unavailable'));
       box.position.x = 2;
@@ -756,13 +854,13 @@ describe('SimulationRoom (transport facade)', () => {
 
       await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
       expect(save).toHaveBeenCalledTimes(1);
-      expect(host.simSave).toEqual(baseline);
+      expect(session.simSave).toEqual(baseline);
       const failedUpdate = structuredClone(save.mock.calls[0][1]);
       await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
 
       expect(save).toHaveBeenCalledTimes(2);
       expect(save.mock.calls[1][1]).toEqual(failedUpdate);
-      expect(host.simSave?.actorStates?.find(actor => actor.guid === 'box')?.transformation?.position).toEqual([
+      expect(session.simSave?.actorStates?.find(actor => actor.guid === 'box')?.transformation?.position).toEqual([
         2, 0, 0,
       ]);
     });
@@ -815,7 +913,7 @@ describe('SimulationRoom (transport facade)', () => {
       expect(room.isClosing).toBe(true);
     });
 
-    it('cleans up a failed host without waiting for a stalled persistence request', async () => {
+    it('cleans up a failed session without waiting for a stalled persistence request', async () => {
       await initRoomWithSim();
       const socket = connect(user);
       const terminate = vi.spyOn(socket, 'terminate');
@@ -832,7 +930,7 @@ describe('SimulationRoom (transport facade)', () => {
       finishSaving();
     });
 
-    it('builds the simulation through the factory and primes the host', async () => {
+    it('builds the simulation through the factory and primes the session', async () => {
       vi.useFakeTimers();
       const sim = getPhSim();
       vi.spyOn(sim, 'start').mockImplementation(() => undefined);
@@ -845,14 +943,14 @@ describe('SimulationRoom (transport facade)', () => {
       await room.init(save);
 
       expect(createSpy).toHaveBeenCalledTimes(1);
-      const host = (room.handle as InProcessSimRoomHandle).host;
-      expect(host.simulation).toBe(sim);
-      expect(host.downloadProgress.total).toBe(1);
-      expect(host.savingInterval).toBeDefined();
-      expect(host.tickInterval).toBeDefined();
+      const session = room.handle as SimulationSession;
+      expect(session.simulation).toBe(sim);
+      expect(session.downloadProgress.total).toBe(1);
+      expect(session.savingInterval).toBeDefined();
+      expect(session.tickInterval).toBeDefined();
 
-      clearInterval(host.savingInterval);
-      clearInterval(host.tickInterval);
+      clearInterval(session.savingInterval);
+      clearInterval(session.tickInterval);
     });
   });
 });

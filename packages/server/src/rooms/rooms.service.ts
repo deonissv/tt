@@ -10,7 +10,7 @@ import { PolicyControlService } from '../casl/policy-control.service';
 import { Simulation } from '../simulation/simulation';
 import { RoomRegistry } from './room-registry';
 import { upgradeLegacySimulationState } from './legacy-simulation-state';
-import { SimulationRoomFactory } from './simulation-room.factory';
+import { RoomServerFactory } from './room-server.factory';
 
 @Injectable()
 export class RoomsService {
@@ -22,39 +22,19 @@ export class RoomsService {
     private readonly prismaService: PrismaService,
     private readonly gameService: GamesService,
     private readonly roomRegistry: RoomRegistry,
-    private readonly simulationRoomFactory: SimulationRoomFactory,
+    private readonly roomServerFactory: RoomServerFactory,
     private readonly policyControl: PolicyControlService,
   ) {}
 
-  /**
-   * Starts the simulation for a given room.
-   *
-   * @param roomTable - The room configuration.
-   * @param simSave - Optional parameter to provide a saved simulation state.
-   * @returns The code of the room.
-   */
-  startSimulationRoom(roomTable: Room, simSave?: SimulationStateSave, gameId?: number, gameVersion?: number): string {
-    const room = this.simulationRoomFactory.create(this, roomTable);
-    try {
-      // Fresh game loads and progress resumes both funnel here, so persisted
-      // states parsed by older releases are upgraded before room start.
-      room.init(upgradeLegacySimulationState(simSave), gameId, gameVersion).catch(e => {
-        this.logger.error((e as Error).message);
-      });
-    } catch (e) {
+  startRoomServer(roomTable: Room, simSave?: SimulationStateSave, gameId?: number, gameVersion?: number): string {
+    const state = upgradeLegacySimulationState(simSave);
+    const room = this.roomServerFactory.create(this, roomTable);
+    room.init(state, gameId, gameVersion).catch(e => {
       this.logger.error((e as Error).message);
-    }
+    });
     return roomTable.code;
   }
 
-  /**
-   * Creates a new room with the specified author ID and game code.
-   *
-   * @param authorId - The ID of the author creating the room.
-   * @param gameCode - The code of the game associated with the room.
-   * @returns A Promise that resolves to the code of the created room.
-   * @throws BadRequestException if the game is not found.
-   */
   async createRoom(authorId: number, gameCode: string): Promise<string> {
     const gameVersion = await this.gameService.findLastVersionByCode(gameCode).catch(() => {
       throw new BadRequestException('Game not found');
@@ -88,16 +68,9 @@ export class RoomsService {
       });
 
     const simSave = gameVersion.content as SimulationStateSave;
-    return this.startSimulationRoom(roomTable, simSave);
+    return this.startRoomServer(roomTable, simSave);
   }
 
-  /**
-   * Retrieves the rooms associated with a user.
-   *
-   * @param userCode The code of the user.
-   * @returns A promise that resolves to an array of RoomPreviewDto objects representing the user's rooms.
-   * @throws BadRequestException if the user is not found.
-   */
   async getUserRooms(userCode: string): Promise<RoomPreviewDto[]> {
     const usersRooms = await this.prismaService.user
       .findFirst({
@@ -158,13 +131,6 @@ export class RoomsService {
     return room;
   }
 
-  /**
-   * Starts an existing room with the specified room code.
-   *
-   * @param roomCode - The code of the room to start.
-   * @returns A Promise that resolves to a string representing the result of starting the room.
-   * @throws BadRequestException if the room is already started or not found.
-   */
   async resumeRoom(roomCode: string): Promise<string> {
     if (this.isRoomBusy(roomCode)) {
       throw new BadRequestException('Room already started');
@@ -175,8 +141,7 @@ export class RoomsService {
       throw new BadRequestException('Room not found');
     }
 
-    // PostgreSQL may resolve different UUID spellings to the same room.
-    // Recheck after lookup and reserve the canonical code before reading progress.
+    // PostgreSQL accepts multiple spellings of the same UUID.
     if (this.isRoomBusy(room.code)) {
       throw new BadRequestException('Room already started');
     }
@@ -190,7 +155,7 @@ export class RoomsService {
 
   private isRoomBusy(roomCode: string): boolean {
     return (
-      this.resuming.has(roomCode) || this.roomRegistry.has(roomCode) || this.simulationRoomFactory.isDraining(roomCode)
+      this.resuming.has(roomCode) || this.roomRegistry.has(roomCode) || this.roomServerFactory.isDraining(roomCode)
     );
   }
 
@@ -215,16 +180,9 @@ export class RoomsService {
       finalSimSave = Simulation.mergeStateDelta(finalSimSave, update.content as SimulationStateUpdate);
     });
 
-    return this.startSimulationRoom(room, finalSimSave);
+    return this.startRoomServer(room, finalSimSave);
   }
 
-  /**
-   * Retrieves the last state of a room.
-   *
-   * @param roomId - The ID of the room.
-   * @returns A promise that resolves to an object containing the order and content of the last room state.
-   * @throws `BadRequestException` if the room progress is not found.
-   */
   private async getRoomLastState(roomId: number): Promise<{ order: number; content: SimulationStateSave }> {
     this.logger.log(`Retrieving last state for room with ID: ${roomId}`);
 
@@ -271,13 +229,6 @@ export class RoomsService {
     throw new BadRequestException('Failed to load game progress');
   }
 
-  /**
-   * Saves the progress update of a room.
-   *
-   * @param roomCode - The code of the room.
-   * @param stateUpdate - The state update to be saved.
-   * @throws BadRequestException if the room is not found.
-   */
   async saveRoomProgressUpdate(roomCode: string, stateUpdate: SimulationStateUpdate) {
     this.logger.log(`Saving progress update for room with code: ${roomCode}`);
 
@@ -305,14 +256,6 @@ export class RoomsService {
     this.logger.log(`Progress update saved for room with code: ${roomCode}`);
   }
 
-  /**
-   * Saves the state of a room.
-   *
-   * @param roomCode - The code of the room.
-   * @param simSave - The simulation state to persist, produced by the room's
-   * sim host (in-process or in its worker thread).
-   * @throws BadRequestException if the room is not found.
-   */
   async saveRoomState(roomCode: string, simSave: SimulationStateSave) {
     this.logger.log(`Saving state for room with code: ${roomCode}`);
 
@@ -337,14 +280,6 @@ export class RoomsService {
     this.logger.log(`State saved for room with code: ${roomCode}`);
   }
 
-  /**
-   * Saves the game load information for a room.
-   *
-   * @param roomCode - The code of the room.
-   * @param gameId - The ID of the game.
-   * @param gameVersion - The version of the game.
-   * @throws BadRequestException if the room is not found.
-   */
   async saveRoomGameLoad(roomCode: string, gameId: number, gameVersion: number) {
     this.logger.log(`Saving game load for room with code: ${roomCode}, gameId: ${gameId}, gameVersion: ${gameVersion}`);
 
@@ -370,16 +305,6 @@ export class RoomsService {
     this.logger.log(`Game load saved for room with code: ${roomCode}`);
   }
 
-  /**
-   * Removes a room with the specified room code, after authorizing the caller to
-   * delete that specific room. If the room is currently running, a
-   * BadRequestException is thrown.
-   *
-   * @param user - The authenticated user.
-   * @param roomCode - The code of the room to be removed.
-   * @throws NotFoundException - If the room does not exist.
-   * @throws BadRequestException - If the room is currently running.
-   */
   async deleteRoom(user: ValidatedUser, roomCode: string) {
     const room = await this.findRoomByCode(roomCode).catch(() => null);
     if (!room) {
@@ -398,12 +323,6 @@ export class RoomsService {
     this.logger.log(`Room with code: ${roomCode} successfully removed`);
   }
 
-  /**
-   * Finds a room by its code.
-   *
-   * @param roomCode - The code of the room to find.
-   * @returns A promise that resolves to the found room, or null if no room is found.
-   */
   async findRoomByCode(roomCode: string): Promise<Room | null> {
     this.logger.log(`Finding room with code: ${roomCode}`);
     const room = await this.prismaService.room.findFirst({

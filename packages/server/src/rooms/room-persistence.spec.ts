@@ -12,12 +12,11 @@ import { Simulation } from '../simulation/simulation';
 import { SimulationFactory } from '../simulation/simulation.factory';
 import { initHavok } from '../utils';
 import { AssetUrlService } from './asset-url.service';
-import type { InProcessSimRoomHandle } from './host/in-process-sim-room-handle';
-import { SimRoomLauncher } from './host/sim-room-launcher';
+import type { SimulationSession } from '../simulation-session/simulation-session';
 import { InMemoryRoomRegistry, RoomRegistry } from './room-registry';
 import { RoomsService } from './rooms.service';
-import type { SimulationRoom } from './simulation-room';
-import { SimulationRoomFactory } from './simulation-room.factory';
+import type { RoomServer } from './room-server';
+import { RoomServerFactory } from './room-server.factory';
 
 const table: Room = {
   roomId: 1,
@@ -34,11 +33,11 @@ function gate() {
   return { pending, open };
 }
 
-describe('room persistence across host lifetimes', () => {
+describe('room persistence across session lifetimes', () => {
   let service: RoomsService;
-  let factory: SimulationRoomFactory;
+  let factory: RoomServerFactory;
   let registry: RoomRegistry;
-  let launched: SimulationRoom[];
+  let launched: RoomServer[];
   let readSave: ReturnType<typeof vi.fn>;
 
   beforeAll(initHavok);
@@ -55,8 +54,7 @@ describe('room persistence across host lifetimes', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         RoomsService,
-        SimulationRoomFactory,
-        SimRoomLauncher,
+        RoomServerFactory,
         SimulationFactory,
         { provide: RoomRegistry, useClass: InMemoryRoomRegistry },
         { provide: PrismaService, useValue: prisma },
@@ -66,10 +64,10 @@ describe('room persistence across host lifetimes', () => {
       ],
     }).compile();
     service = moduleRef.get(RoomsService);
-    factory = moduleRef.get(SimulationRoomFactory);
+    factory = moduleRef.get(RoomServerFactory);
     registry = moduleRef.get(RoomRegistry);
     launched = [];
-    const create = factory.create.bind(factory) as SimulationRoomFactory['create'];
+    const create = factory.create.bind(factory) as RoomServerFactory['create'];
     vi.spyOn(factory, 'create').mockImplementation((owner, room) => {
       const instance = create(owner, room);
       launched.push(instance);
@@ -78,7 +76,6 @@ describe('room persistence across host lifetimes', () => {
   });
 
   afterEach(() => {
-    // Include displaced instances that are no longer reachable through the registry.
     for (const room of launched) {
       if (!room.isClosing) room.handle.onRequest?.({ kind: 'host-failed', message: 'test cleanup' });
     }
@@ -88,7 +85,7 @@ describe('room persistence across host lifetimes', () => {
   });
 
   it.each([table.code, table.code.toUpperCase()])(
-    'launches only one host across overlapping resumes for %s',
+    'launches only one session across overlapping resumes for %s',
     async code => {
       const lookup = gate();
       vi.spyOn(service, 'findRoomByCode').mockImplementation(async () => {
@@ -108,6 +105,18 @@ describe('room persistence across host lifetimes', () => {
       });
     },
   );
+
+  it('rejects malformed saved bags before launching a worker and allows a retry', async () => {
+    readSave.mockResolvedValueOnce({
+      order: 1,
+      RoomProgressSave: { content: { actorStates: [{ type: ActorType.BAG, name: 'bag', containedObjects: null }] } },
+    });
+
+    await expect(service.resumeRoom(table.code)).rejects.toThrow();
+    expect(launched).toHaveLength(0);
+    await expect(service.resumeRoom(table.code)).resolves.toBe(table.code);
+    expect(launched).toHaveLength(1);
+  });
 
   it('releases the reservation after a failed resume', async () => {
     readSave.mockRejectedValueOnce(new Error('database unavailable'));
@@ -157,13 +166,13 @@ describe('room persistence across host lifetimes', () => {
     const save = vi.spyOn(service, 'saveRoomState');
     const room = factory.create(service, table);
     await room.init({ actorStates: [missing, loaded] });
-    const sim = (room.handle as InProcessSimRoomHandle).host.simulation!;
+    const sim = (room.handle as SimulationSession).simulation!;
     expect(sim.toState().actorStates?.map(actor => actor.guid)).toEqual(['live']);
     expect(sim.scene.getUniqueGUID(missing.guid)).not.toBe(missing.guid);
     sim.actors[0].position.x = 7;
 
     const closed = once(room.wss, 'close');
-    room.handle.closeRoom();
+    room.handle.dispatch({ kind: 'close-room' });
     await closed;
     const actors = save.mock.calls[0][1].actorStates!;
     expect(actors).toHaveLength(2);
@@ -171,7 +180,7 @@ describe('room persistence across host lifetimes', () => {
     expect(actors.find(actor => actor.guid === 'live')?.transformation?.position?.[0]).toBe(7);
   });
 
-  it.each(['commit', 'rollback'])('blocks resume until a failed host’s write settles (%s)', async outcome => {
+  it.each(['commit', 'rollback'])('blocks resume until a failed session’s write settles (%s)', async outcome => {
     const started = gate();
     const write = gate();
     vi.spyOn(service, 'saveRoomProgressUpdate').mockImplementation(async () => {
@@ -179,16 +188,20 @@ describe('room persistence across host lifetimes', () => {
       await write.pending;
       if (outcome === 'rollback') throw new Error('write failed');
     });
+    const finalSave = vi.spyOn(service, 'saveRoomState').mockResolvedValue(undefined);
+    const snapshot = { actorStates: [] };
     const room = factory.create(service, table);
     await room.init();
     room.handle.onRequest?.({ kind: 'save-progress-update', update: { actorStates: [{ guid: 'pawn' }] } });
     await started.pending;
+    room.handle.onRequest?.({ kind: 'save-final-state', save: snapshot });
     const closed = once(room.wss, 'close');
     room.handle.onRequest?.({ kind: 'host-failed', message: 'worker crashed' });
     await closed;
 
     try {
       await expect(service.resumeRoom(table.code)).rejects.toThrow('Room already started');
+      expect(finalSave).not.toHaveBeenCalled();
       expect(readSave).not.toHaveBeenCalled();
       expect(launched).toHaveLength(1);
     } finally {
@@ -196,6 +209,7 @@ describe('room persistence across host lifetimes', () => {
       await room.persistenceSettled;
     }
     await expect(service.resumeRoom(table.code)).resolves.toBe(table.code);
+    expect(finalSave).toHaveBeenCalledExactlyOnceWith(table.code, snapshot);
     expect(readSave).toHaveBeenCalledOnce();
     expect(launched).toHaveLength(2);
   });

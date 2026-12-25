@@ -8,14 +8,12 @@ const GET_GUID_ATTEMPTS = 1000000;
 export class SimulationSceneBase extends Scene {
   private readonly reservedGUIDs = new Set<string>();
 
-  /** Container-level change tracking; behavior functions mark written GUIDs. */
   readonly journal = new ActorChangeJournal();
 
   private getUsedGUIDs(): Set<string> {
     return new Set([...this.actors.map(actor => actor.guid), ...this.reservedGUIDs]);
   }
 
-  /** Keep an existing save identity unavailable to newly spawned actors. */
   reserveGUID(guid: string): void {
     this.reservedGUIDs.add(guid);
   }

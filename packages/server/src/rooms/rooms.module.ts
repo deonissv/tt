@@ -6,16 +6,14 @@ import { RoomsController } from './rooms.controller';
 import { RoomsService } from './rooms.service';
 import { AssetUrlService } from './asset-url.service';
 import { InMemoryRoomRegistry, RoomRegistry } from './room-registry';
-import { SimulationRoomFactory } from './simulation-room.factory';
-import { SimRoomLauncher } from './host/sim-room-launcher';
+import { RoomServerFactory } from './room-server.factory';
 
 @Module({
   imports: [GamesModule, CaslModule],
   providers: [
     RoomsService,
     AssetUrlService,
-    SimRoomLauncher,
-    SimulationRoomFactory,
+    RoomServerFactory,
     SimulationFactory,
     { provide: RoomRegistry, useClass: InMemoryRoomRegistry },
   ],

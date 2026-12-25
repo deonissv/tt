@@ -76,6 +76,20 @@ describe('card reveal', () => {
     transformation: { rotation: [Math.PI, 0, 0] },
   });
 
+  it('reveals a card only once when incremental rotation crosses the face boundary', () => {
+    const builder = makeBuilder();
+    const candidates = new Set(['card']);
+    const tilted = (offset: number): SimulationStateSave => ({
+      actorStates: [{ ...card(), transformation: { rotation: [Math.PI / 2 + offset, 0, 0] } }],
+    });
+    builder.getSimActions(tilted(0.0001));
+
+    expect(builder.getSimActions(tilted(-0.0001), candidates)).toContainEqual(
+      expect.objectContaining({ type: ServerAction.RERENDER_CARD }),
+    );
+    expect(builder.getSimActions(tilted(-0.0001), candidates)).toEqual([]);
+  });
+
   it('broadcasts RERENDER_CARD when a card turns face up', () => {
     const builder = new ActionBuilder();
     builder.sim = { actors: [] };
@@ -350,6 +364,18 @@ describe('getActorPositionUpdate / getActorRotationUpdate / getActorScaleUpdate'
 });
 
 describe('sub-threshold drift', () => {
+  it('recognizes a full snapshot reverting a journal update', () => {
+    const builder = makeBuilder();
+    const initial = { actorStates: [actorState()] };
+    builder.getSimActions(initial);
+    const moved = actorState({ transformation: { position: [1, 0, 0] } });
+    builder.getSimActions({ actorStates: [moved] }, new Set(['actor']));
+
+    expect(builder.getSimActions(initial)).toEqual([
+      { type: ServerAction.MOVE_ACTOR, payload: { guid: 'actor', position: [0, 0, 0] } },
+    ]);
+  });
+
   it('accumulates movement from journal snapshots without removing untouched actors', () => {
     const builder = makeBuilder();
     const stateAt = (x: number) => actorState({ transformation: { position: [x, 0, 0] } });
