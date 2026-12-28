@@ -11,6 +11,8 @@ export enum Capability {
   Shuffleable = 'SHUFFLEABLE',
   /** Made of playing cards: the side that is up decides what players see and draw. */
   CardFaces = 'CARD_FACES',
+  /** While it lies face down, only the player holding it sees its face. */
+  HeldReveal = 'HELD_REVEAL',
   /** Drawing from it while it is held passes the hold on to the drawn item. */
   HoldHandoff = 'HOLD_HANDOFF',
   /** Holds any kind of item, including ones that can be drawn from in turn. */
@@ -31,6 +33,7 @@ const DIE = new Set([...STANDARD, Capability.Rollable]);
 const KEPT_WHILE_LOCKED: ReadonlySet<Capability> = new Set([
   Capability.Container,
   Capability.CardFaces,
+  Capability.HeldReveal,
   Capability.HoldHandoff,
   Capability.MixedContents,
 ]);
@@ -44,7 +47,7 @@ const KEPT_WHILE_LOCKED: ReadonlySet<Capability> = new Set([
 export const BASE_CAPABILITIES: Record<ActorType, ReadonlySet<Capability>> = {
   [ActorType.ACTOR]: STANDARD,
   [ActorType.BAG]: new Set([...STANDARD, Capability.Container, Capability.Shuffleable, Capability.MixedContents]),
-  [ActorType.CARD]: new Set([...STANDARD, Capability.DeckMerge, Capability.CardFaces]),
+  [ActorType.CARD]: new Set([...STANDARD, Capability.DeckMerge, Capability.CardFaces, Capability.HeldReveal]),
   [ActorType.DECK]: new Set([
     ...STANDARD,
     Capability.DeckMerge,
@@ -88,6 +91,7 @@ export function can(
   capability: Capability.CardFaces,
   _ctx?: PlayerCtx,
 ): state is CardState | DeckState;
+export function can(state: UnknownActorState, capability: Capability.HeldReveal, _ctx?: PlayerCtx): state is CardState;
 export function can(state: UnknownActorState, capability: Capability, _ctx?: PlayerCtx): boolean;
 export function can(state: UnknownActorState, capability: Capability, _ctx?: PlayerCtx): boolean {
   if (!BASE_CAPABILITIES[state.type]?.has(capability)) return false;

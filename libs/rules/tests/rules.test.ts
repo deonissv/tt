@@ -117,6 +117,16 @@ describe('@tt/rules', () => {
     expect(can(stack(2), Capability.CardFaces)).toBe(false);
   });
 
+  it('shows a face only to its holder for single cards, even while they are locked', () => {
+    const [card] = deck(2).cards;
+    expect(can(card, Capability.HeldReveal)).toBe(true);
+    expect(can({ ...card, locked: true }, Capability.HeldReveal)).toBe(true);
+    expect(can(deck(2), Capability.HeldReveal)).toBe(false);
+    expect(can(bag(2), Capability.HeldReveal)).toBe(false);
+    expect(can(stack(2), Capability.HeldReveal)).toBe(false);
+    expect(can(actor(), Capability.HeldReveal)).toBe(false);
+  });
+
   it('hands the hold over only from decks, even while they are locked', () => {
     expect(can(deck(2), Capability.HoldHandoff)).toBe(true);
     expect(can(deck(0), Capability.HoldHandoff)).toBe(true);

@@ -42,6 +42,7 @@ export function pick(actor: ServerBase, clientId: string, pickHeight: number, ge
 
   actor.__targetRotation = getRotation();
   actor.picked = clientId;
+  actor.scene.journal.mark(actor.guid);
 }
 
 export function release(actor: ServerBase): void {
@@ -69,10 +70,12 @@ export function release(actor: ServerBase): void {
   actor.__hoverAnchor = null;
   actor.body.setCollisionCallbackEnabled(true);
   actor.body.shape!.isTrigger = false;
+  actor.scene.journal.mark(actor.guid);
 }
 
 export function move(actor: ServerBase, dx: number, dy: number): void {
   actor.__targetPosition?.addInPlaceFromFloats(dx, dy);
+  actor.scene.journal.mark(actor.guid);
 }
 
 function nextTurnBase(actor: ServerBase): Quaternion {
@@ -88,9 +91,11 @@ export function flip(actor: ServerBase): void {
   const current = nextTurnBase(actor);
   actor.__targetRotation = current.multiply(rotation);
   actor.flipped = !actor.flipped;
+  actor.scene.journal.mark(actor.guid);
 }
 
 export function rotate(actor: ServerBase, angle: number): void {
   const current = nextTurnBase(actor);
   actor.__targetRotation = current.multiply(Quaternion.RotationAxis(Vector3.Up(), angle));
+  actor.scene.journal.mark(actor.guid);
 }

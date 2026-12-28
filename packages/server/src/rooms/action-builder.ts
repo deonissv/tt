@@ -60,25 +60,28 @@ export class ActionBuilder {
     this.previousActors = new WeakSet(this.sim?.actors ?? []);
   }
 
-  getSimActions(simState: SimulationStateSave): ServerActionMsg[] {
-    const observedState = JSON.stringify(simState);
+  getSimActions(simState: SimulationStateSave, guidFilter?: ReadonlySet<string>): ServerActionMsg[] {
     // A draw can reuse a disposed actor's GUID before the next broadcast,
     // even when the replacement has the same serialized state.
     const actors = this.sim?.actors ?? [];
     const newActors = actors.filter(actor => this.previousActors && !this.previousActors.has(actor));
-    if (observedState === this.prevObservedSimState && !newActors.length) return [];
-    this.prevObservedSimState = observedState;
+    if (guidFilter) {
+      this.prevObservedSimState = null;
+    } else {
+      const observedState = JSON.stringify(simState);
+      if (observedState === this.prevObservedSimState && !newActors.length) return [];
+      this.prevObservedSimState = observedState;
+    }
     this.previousActors = new WeakSet(actors);
 
     if (!this.prevSimState) {
       this.prevSimState = structuredClone(simState);
       return [];
     }
-    const actions = this._getSimActions(this.prevSimState, simState, new Set(newActors.map(actor => actor.guid)));
+    const newGuids = new Set(newActors.map(actor => actor.guid));
+    const actions = this._getSimActions(this.prevSimState, simState, guidFilter, newGuids);
     if (actions.length > 0) {
-      // prevSimState must stay the last state delivered to clients: sub-threshold
-      // motion accumulates against it and is broadcast once it crosses the
-      // protocol precision instead of being swallowed tick by tick.
+      // Small movements accumulate only if the baseline advances with sent updates.
       this.prevSimState = this.advanceDeliveredState(this.prevSimState, actions);
     }
 
@@ -86,8 +89,7 @@ export class ActionBuilder {
   }
 
   private advanceDeliveredState(prevState: SimulationStateSave, actions: ServerActionMsg[]): SimulationStateSave {
-    const next = structuredClone(prevState);
-    next.actorStates ??= [];
+    const next = { ...prevState, actorStates: [...(prevState.actorStates ?? [])] };
 
     for (const action of actions) {
       switch (action.type) {
@@ -133,18 +135,22 @@ export class ActionBuilder {
 
   private deliveredActor(state: SimulationStateSave, guid: string): UnknownActorState {
     const actors = (state.actorStates ??= []);
-    let actor = actors.find(actorState => actorState.guid === guid);
-    if (!actor) {
-      actor = { guid } as UnknownActorState;
+    const index = actors.findIndex(actorState => actorState.guid === guid);
+    if (index < 0) {
+      const actor = { guid } as UnknownActorState;
       actors.push(actor);
+      return actor;
     }
+    const actor = { ...actors[index] };
+    actors[index] = actor;
     return actor;
   }
 
   _getSimActions(
     prevState: SimulationStateSave,
     state: SimulationStateSave,
-    newGuids = new Set<string>(),
+    guidFilter?: ReadonlySet<string>,
+    newGuids: ReadonlySet<string> = new Set(),
   ): ServerActionMsg[] {
     const removals: ServerActionMsg[] = [];
     const actions: ServerActionMsg[] = [];
@@ -154,10 +160,12 @@ export class ActionBuilder {
 
     const actors = this.sim.actors;
 
-    const guids = new Set([
-      ...prevActorStates.map(actorState => actorState.guid),
-      ...actorStates.map(actorState => actorState.guid),
-    ]);
+    const guids =
+      guidFilter ??
+      new Set([
+        ...prevActorStates.map(actorState => actorState.guid),
+        ...actorStates.map(actorState => actorState.guid),
+      ]);
 
     guids.forEach(guid => {
       const actorState = state.actorStates?.find(actorState => actorState.guid === guid);
@@ -180,18 +188,12 @@ export class ActionBuilder {
               ...(dragId !== undefined && { dragId }),
               ...(firstBagSpawn ? { fromBagGuid: bagDraw.guid } : heldFromGuid && { heldFromGuid }),
               state: actorState,
-              // state: SimulationRoom.patchStateURLs( @TODO
-              //   actorState as unknown as RecursiveObject,
-              // ) as unknown as UnknownActorState,
             },
           });
         } else {
           actions.push({
             type: ServerAction.SPAWN_ACTOR,
             payload: actorState,
-            // state: SimulationRoom.patchStateURLs( @TODO
-            //   actorState as unknown as RecursiveObject,
-            // ) as unknown as UnknownActorState,
           });
         }
 
@@ -252,18 +254,13 @@ export class ActionBuilder {
     return removals.length ? removals.concat(actions) : actions;
   }
 
-  /**
-   * A card turning face-up reveals its face to every client, so clients that
-   * received a redacted spawn need the real textures now.
-   */
   private getCardReveal(
-    prevState: ActorBaseState,
-    currentState: ActorBaseState,
+    prevState: UnknownActorState,
+    currentState: UnknownActorState,
   ): MsgMap[ServerAction.RERENDER_CARD] | null {
-    if (prevState.type !== ActorType.CARD || currentState.type !== ActorType.CARD) return null;
-    if (!cardIsFaceDown(prevState) || cardIsFaceDown(currentState)) return null;
+    if (!cardIsFaceDown(prevState) || !can(currentState, Capability.HeldReveal)) return null;
 
-    return this.cardReveal(currentState as CardState);
+    return facePointsDown(currentState) ? null : this.cardReveal(currentState);
   }
 
   cardReveal(card: CardState): MsgMap[ServerAction.RERENDER_CARD] {
@@ -320,7 +317,6 @@ export class ActionBuilder {
     if (!flipped && JSON.stringify(prevState.cards) === JSON.stringify(currentState.cards)) return null;
 
     const rerenderPld = this.getRerenderDeckPld(currentState, prevState);
-    // return SimulationRoom.patchStateURLs(rerenderPld as unknown as RecursiveObject) as unknown as RerenderDeckPld; @TODO
     return rerenderPld;
   }
 
@@ -328,13 +324,10 @@ export class ActionBuilder {
     if (prevState.type != ActorType.BAG) return null;
     if (JSON.stringify(prevState.containedObjects) === JSON.stringify(currentState.containedObjects)) return null;
 
-    // The delivered order rides along so client snapshots agree with the server.
     return { guid: currentState.guid, containedObjects: structuredClone(currentState.containedObjects) };
   }
 
   private getRerenderDeckPld(deckState: DeckState, previousState: DeckState): RerenderDeckPld {
-    // A transition to zero cards still needs a rerender to hide the old mesh.
-    // Retain its previous grid metadata when there are no current card faces.
     const faceCard = deckState.cards.at(-1) ?? previousState.cards.at(-1)!;
     const backCard = deckState.cards.at(0) ?? previousState.cards.at(0)!;
 
@@ -350,7 +343,6 @@ export class ActionBuilder {
         sequence: faceCard.sequence,
       },
       size: deckState.cards.length,
-      // The full order rides along so client snapshots agree with the server.
       cards: structuredClone(deckState.cards),
     };
   }

@@ -5,21 +5,17 @@ import { authMockAdmin } from '../../test/authMock';
 import { useApp } from '../../test/useApp';
 import { useDatabaseMock } from '../../test/useDatabaseMock';
 import type { PrismaService } from '../prisma/prisma.service';
-import { RoomRegistry } from './room-registry';
 import { RoomsService } from './rooms.service';
-import type { SimulationRoom } from './simulation-room';
 
 describe('RoomsService', () => {
   useDatabaseMock();
   let prismaService: PrismaService;
   let app: INestApplication<Server>;
   let roomsService: RoomsService;
-  let roomRegistry: RoomRegistry;
 
   beforeAll(async () => {
     [app, prismaService] = await useApp();
     roomsService = app.get<RoomsService>(RoomsService);
-    roomRegistry = app.get(RoomRegistry);
   });
 
   afterAll(async () => {
@@ -52,25 +48,20 @@ describe('RoomsService', () => {
     it('keeps the final checkpoint pending across transient lock contention', async () => {
       await prismaService.user.create({ data: authMockAdmin });
       const code = '4dbab385-0a62-442c-a4b2-c22e8ae35cb7';
-      const room = await prismaService.room.create({ data: { code, authorId: 0, type: 1 } });
-      roomRegistry.set({ room, isClosing: true } as SimulationRoom);
-      try {
-        let save!: Promise<void>;
-        await prismaService.$transaction(
-          async lock => {
-            await lock.$executeRaw`LOCK TABLE "RoomProgressSave" IN ACCESS EXCLUSIVE MODE`;
-            save = roomsService.saveRoomState(code, { actorStates: [] });
-            // Observe early rejection without leaving an unhandled promise while the lock is held.
-            void save.catch(() => undefined);
-            await lock.$executeRaw`SELECT pg_sleep(3)`;
-          },
-          { timeout: 8000 },
-        );
-        await save;
-        expect(await prismaService.roomProgressSave.count()).toBe(1);
-      } finally {
-        roomRegistry.delete(code);
-      }
+      await prismaService.room.create({ data: { code, authorId: 0, type: 1 } });
+      let save!: Promise<void>;
+      await prismaService.$transaction(
+        async lock => {
+          await lock.$executeRaw`LOCK TABLE "RoomProgressSave" IN ACCESS EXCLUSIVE MODE`;
+          save = roomsService.saveRoomState(code, { actorStates: [] });
+          // Observe early rejection without leaving an unhandled promise while the lock is held.
+          void save.catch(() => undefined);
+          await lock.$executeRaw`SELECT pg_sleep(3)`;
+        },
+        { timeout: 8000 },
+      );
+      await save;
+      expect(await prismaService.roomProgressSave.count()).toBe(1);
     }, 15000);
 
     it('it should be created', async () => {
@@ -356,13 +347,7 @@ describe('RoomsService', () => {
         },
       });
 
-      vi.spyOn(roomRegistry, 'get').mockReturnValue({
-        simulation: {
-          toState: () => simState2,
-        },
-      } as SimulationRoom);
-
-      await roomsService.saveRoomState('4dbab385-0a62-442c-a4b2-c22e8ae35cb7');
+      await roomsService.saveRoomState('4dbab385-0a62-442c-a4b2-c22e8ae35cb7', simState2);
 
       const roomProgressSave = await prismaService.roomProgressSave.findFirst({
         where: {

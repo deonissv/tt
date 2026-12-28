@@ -1,8 +1,9 @@
-import { ActorType, type CardGrid, type CardState, type Transformation, type UnknownActorState } from '@tt/states';
+import { can, Capability } from '@tt/rules';
+import { ActorType, type CardGrid, type CardState, type UnknownActorState } from '@tt/states';
 import { facePointsDown } from '../simulation/card-orientation';
 
-export function cardIsFaceDown(state: { type: ActorType; transformation?: Transformation }): boolean {
-  return state.type === ActorType.CARD && facePointsDown(state);
+export function cardIsFaceDown(state: UnknownActorState): boolean {
+  return can(state, Capability.HeldReveal) && facePointsDown(state);
 }
 
 export function hideGrid<T extends CardGrid>(grid: T): T {
@@ -40,7 +41,6 @@ export function redactCardFace(
   if (state.type === ActorType.DECK && state.cards.length) {
     return { ...state, cards: visibleDeckCards(state.cards, facePointsDown(state)) };
   }
-  if (state.type !== ActorType.CARD || !cardIsFaceDown(state) || (holderCode && holderCode === receiverCode))
-    return state;
-  return hideGrid(state);
+  if (!can(state, Capability.HeldReveal) || !facePointsDown(state)) return state;
+  return holderCode && holderCode === receiverCode ? state : hideGrid(state);
 }

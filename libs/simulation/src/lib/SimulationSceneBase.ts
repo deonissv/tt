@@ -2,10 +2,14 @@ import { Scene } from '@babylonjs/core/scene';
 import { SharedBase } from '@tt/actors';
 import { isReusableGuid, UUIDv4 } from '@tt/utils';
 
+import { ActorChangeJournal } from './change-journal';
+
 const GET_GUID_ATTEMPTS = 1000000;
 export class SimulationSceneBase extends Scene {
   // Several players can still address the same deck through separate draws.
   private readonly reservedGUIDs = new Map<string, number>();
+
+  readonly journal = new ActorChangeJournal();
 
   private getUsedGUIDs(): Set<string> {
     return new Set([...this.actors.map(actor => actor.guid), ...this.reservedGUIDs.keys()]);

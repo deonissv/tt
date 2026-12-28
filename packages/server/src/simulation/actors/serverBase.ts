@@ -18,9 +18,6 @@ import type { ActorBaseState, ActorStateUpdate, Transformation, UnknownActorStat
 import { facePointsDown } from '../card-orientation';
 import { alignToAxis, flip, move, pick, release, rotate, suspend } from '../behaviors/transform';
 
-// A hovered actor pursues its target orientation in small steps until this
-// close to it, then is held briefly so residual velocities drain before the
-// physics body is dropped back onto the table.
 const CONVERGED_ROTATION_RADIANS = 0.005;
 const HOVERED_ROTATION_STEP_RADIANS = 0.2;
 const HOVERED_SETTLE_FRAMES = 10;
@@ -72,8 +69,6 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
     this.body = this.physicsBody!;
     this.body.setMassProperties({
       mass: 50,
-      // centerOfMass: Vector3.Zero(),
-      // inertia: Vector3.Zero(),
       inertia: Vector3.FromArray([0.3, 0.3, 0.3]),
       inertiaOrientation: Quaternion.Identity(),
     });
@@ -81,7 +76,10 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
     this.body.shape!.material.friction = 1;
 
     const transformObserver = this._scene.onAfterPhysicsObservable.add(() => this.updateTransformTarget());
-    this.onDisposeObservable.addOnce(() => this._scene.onAfterPhysicsObservable.remove(transformObserver));
+    this.onDisposeObservable.addOnce(() => {
+      this._scene.onAfterPhysicsObservable.remove(transformObserver);
+      this.scene.journal.mark(this.guid);
+    });
     this.body.setCollisionCallbackEnabled(true);
     this.body.disablePreStep = false;
     this._setTransformations(state.transformation);
@@ -96,6 +94,12 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
     this.flipOffset = this.getFlipOffset();
 
     if (state.locked) this.lock();
+    this.scene.journal.mark(this.guid);
+  }
+
+  override updateState(update: ActorStateUpdate): void {
+    super.updateState(update);
+    this.scene.journal.mark(this.guid);
   }
 
   override dispose(doNotRecurse?: boolean, disposeMaterialAndTextures?: boolean): void {
@@ -151,20 +155,17 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
 
   private updateTransformTarget() {
     if (this.picked === null) {
-      // Flip and rotate actions also target a hovered actor that is not held.
-      // The actor is lifted like a held flip because rotating at surface
-      // contact leaves the body without a clean landing contact.
       if (this.__targetRotation !== null) {
         if (this.__hoverAnchor === null) {
           suspend(this);
           // Clear the swept geometry, including thin and off-center meshes.
           const bounds = this.body.getBoundingBox();
+          // Rotating at table height can leave thin or off-center meshes embedded in the table.
           const radius = Math.max(...bounds.vectorsWorld.map(point => Vector3.Distance(this.position, point)));
           this.__hoverAnchor = this.position.add(new Vector3(0, 2 * radius + 0.05, 0));
           this.__hoverSettled = 0;
         }
 
-        // Finish lifting before rotating so the mesh clears the table.
         if (Vector3.Distance(this.position, this.__hoverAnchor) > 0.01) {
           this.body.setTargetTransform(this.__hoverAnchor, this.physicsRotation);
           return;
@@ -229,8 +230,8 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
   }
 
   get sleeping(): boolean {
-    // Babylon exposes startAsleep but not the current activation state. Keep
-    // the Havok body lookup here so snapshots record real sleep, not velocity.
+    // Havok can briefly report sleep between drag updates.
+    if (this.picked !== null) return false;
     const havok = global.havok as HavokPhysicsWithBindings;
     const data = this.body._pluginData as { hpBodyId: HP_BodyId };
     return havok.HP_Body_GetActivationState(data.hpBodyId)[1] === havok.ActivationState.INACTIVE;
@@ -242,6 +243,14 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
 
   getPickRotation(): Quaternion {
     return alignToAxis(this.physicsRotation, Vector3.Up());
+  }
+
+  isActive(): boolean {
+    if (this.picked !== null || this.__targetPosition !== null || this.__targetRotation !== null) return true;
+
+    // A velocity cutoff would miss slow drift before Havok puts the body to sleep.
+    if (this.body.getMotionType() === PhysicsMotionType.DYNAMIC) return !this.sleeping;
+    return this.body.getLinearVelocity().lengthSquared() > 0 || this.body.getAngularVelocity().lengthSquared() > 0;
   }
 
   pick(clientId: string, pickHeight: number, heldFromGuid?: string, dragId?: string) {

@@ -1,8 +1,8 @@
 import { InMemoryRoomRegistry } from './room-registry';
-import type { SimulationRoom } from './simulation-room';
+import type { RoomServer } from './room-server';
 
-function makeRoom(code: string): SimulationRoom {
-  return { room: { code } } as SimulationRoom;
+function makeRoom(code: string): RoomServer {
+  return { room: { code } } as RoomServer;
 }
 
 describe('InMemoryRoomRegistry', () => {

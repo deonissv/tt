@@ -30,7 +30,7 @@ describe('Rooms', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    startSimulationMock = vi.spyOn(RoomsService.prototype, 'startSimulationRoom').mockReturnValue('code');
+    startSimulationMock = vi.spyOn(RoomsService.prototype, 'startRoomServer').mockReturnValue('code');
   });
 
   async function setupTestData() {

@@ -9,6 +9,7 @@ const swcDefaultConfig = require('@nestjs/cli/lib/compiler/defaults/swc-defaults
 const tsconfig = 'tsconfig.json';
 const rootDir = path.resolve(__dirname, '..', '..');
 const entryFile = path.resolve(__dirname, 'src', 'main.ts');
+const workerEntryFile = path.resolve(__dirname, 'src', 'simulation-session', 'simulation-worker.ts');
 const hmrFile = 'webpack/hot/poll?100';
 
 module.exports = env => {
@@ -20,7 +21,10 @@ module.exports = env => {
   const mode = isProduction ? 'production' : 'development';
   const devtool = isProduction ? false : 'inline-source-map';
   const outDir = isProduction ? 'build' : 'dist';
-  const entry = isDev ? [hmrFile, entryFile] : entryFile;
+  const entry = {
+    main: isDev ? [hmrFile, entryFile] : entryFile,
+    'sim-worker': workerEntryFile,
+  };
   const nodeExternalsOptions = {
     modulesDir: path.resolve(rootDir, 'node_modules'),
     ...(isDev && { allowlist: [hmrFile] }),
