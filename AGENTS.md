@@ -39,11 +39,12 @@ Paths below are relative to `packages/server/src/`.
 | --- | --- | --- |
 | `Simulation` | Physics, state snapshots, and state changes | `simulation/simulation.ts` |
 | `Client` | User context and per-user messages, including cursor filtering | `rooms/client.ts` |
-| `SimulationRoom` | WebSocket connections, routing, broadcasts, timers, and persistence | `rooms/simulation-room.ts` |
+| `SimulationSession` | Player actions, synchronization, save scheduling, and shutdown | `simulation-session/simulation-session.ts` |
+| `RoomServer` | WebSocket connections, routing, room lifecycle, and persistence | `rooms/room-server.ts` |
 
 Keep networking out of simulation code and socket handling in the transport layer. `Client` currently has no acknowledgment, replay, or recovery for messages received out of order.
 
-These three classes are created at runtime. Do not turn them into injectable singletons. `SimulationFactory` and `SimulationRoomFactory` connect Nest providers to those instances, while `RoomRegistry` tracks live rooms.
+These classes are created at runtime. Do not turn them into injectable singletons. `SimulationFactory` and `RoomServerFactory` connect Nest providers to those instances, while `RoomRegistry` tracks live rooms.
 
 The PostgreSQL schema is in `packages/server/prisma/schema.prisma`. Soft deletion is configured in `packages/server/src/prisma/prisma.service.ts`. Authentication and authorization live under `packages/server/src/auth/` and `casl/`.
 
