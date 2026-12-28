@@ -38,7 +38,7 @@ Paths below are relative to `packages/server/src/`.
 | Class | Responsibility | Source |
 | --- | --- | --- |
 | `Simulation` | Physics, state snapshots, and state changes | `simulation/simulation.ts` |
-| `Client` | User context and per-user messages, including cursor filtering | `rooms/client.ts` |
+| `Client` | One browser connection: user context, cursor filtering, and which card faces it may see | `rooms/client.ts` |
 | `SimulationSession` | Player actions, synchronization, save scheduling, and shutdown | `simulation-session/simulation-session.ts` |
 | `RoomServer` | WebSocket connections, routing, room lifecycle, and persistence | `rooms/room-server.ts` |
 

@@ -34,6 +34,7 @@ describe('Card.rerenderCard', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     scene.dispose();
     engine.dispose();
@@ -92,5 +93,28 @@ describe('Card.rerenderCard', () => {
     expect(card!.toState()).toMatchObject(grid);
     expect(disposePlaceholder).toHaveBeenCalledOnce();
     expect(disposeFace).not.toHaveBeenCalled();
+  });
+
+  it('recovers a missed face reveal without another server message', async () => {
+    vi.useFakeTimers();
+    const back = new Texture(null, scene);
+    const face = new Texture(null, scene);
+    const hidden: CardState = {
+      guid: 'card',
+      name: 'Card',
+      type: ActorType.CARD,
+      faceURL: 'back.png',
+      backURL: 'back.png',
+      cols: 1,
+      rows: 1,
+      sequence: 0,
+    };
+    const card = new Card(hidden, CreateBox('card', {}, scene), back, back);
+    const load = vi.spyOn(Loader, 'loadTexture').mockResolvedValueOnce(null).mockResolvedValue(face);
+    await card.rerenderCard({ ...hidden, faceURL: 'face.png' });
+    expect(card.toState().faceURL).toBe('back.png');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(card.toState().faceURL).toBe('face.png');
+    expect(load).toHaveBeenCalledTimes(2);
   });
 });

@@ -8,7 +8,7 @@ import { Test } from '@nestjs/testing';
 import type { Room } from '@prisma/client';
 import { ClientAction, ServerAction, type ServerActionMsg } from '@tt/actions';
 import { Channel } from '@tt/channel';
-import type { ActorState, SimulationStateSave } from '@tt/states';
+import type { ActorState, SimulationStateSave, UnknownActorState } from '@tt/states';
 import { ActorType } from '@tt/states';
 import { getPhSim } from '../../test/testUtils';
 import type { ValidatedUser } from '../auth/validated-user';
@@ -59,6 +59,7 @@ describe('RoomServer (transport facade)', () => {
   let registry: RoomRegistry;
   let roomsService: RoomsService;
   let saveRoomState: ReturnType<typeof vi.fn>;
+  let saveRoomCheckpoint: ReturnType<typeof vi.fn>;
   let simulationFactory: SimulationFactory;
   let roomTable: Room;
   let room: RoomServer;
@@ -72,6 +73,7 @@ describe('RoomServer (transport facade)', () => {
 
   beforeEach(async () => {
     saveRoomState = vi.fn();
+    saveRoomCheckpoint = vi.fn();
     const moduleRef = await Test.createTestingModule({
       providers: [
         RoomServerFactory,
@@ -82,6 +84,7 @@ describe('RoomServer (transport facade)', () => {
           provide: RoomsService,
           useValue: {
             saveRoomState,
+            saveRoomCheckpoint,
             saveRoomProgressUpdate: vi.fn(),
             saveRoomGameLoad: vi.fn(),
           },
@@ -172,7 +175,7 @@ describe('RoomServer (transport facade)', () => {
       connect(user);
 
       const session = room.handle as SimulationSession;
-      expect(session.clients.has(user.code)).toBe(true);
+      expect([...session.clients.values()].map(client => client.code)).toEqual([user.code]);
     });
 
     it('wires message and close handlers onto the socket', () => {
@@ -236,20 +239,17 @@ describe('RoomServer (transport facade)', () => {
       expect(room.clients.size).toBe(0);
     });
 
-    it('keeps a shared identity active until its last socket disconnects', async () => {
+    it('keeps the cursor of a player active until their last tab disconnects', async () => {
       vi.useFakeTimers();
       await initRoomWithSim();
       const first = connect(user);
       const session = room.handle as SimulationSession;
-      const identity = session.clients.get(user.code);
       const second = connect(user);
-      const dispatch = vi.spyOn(room.handle, 'dispatch');
       session.cursors.set(user.code, [1, 2]);
 
       first.onclose?.({ target: first });
 
-      expect(dispatch).not.toHaveBeenCalled();
-      expect(session.clients.get(user.code)).toBe(identity);
+      expect([...session.clients.keys()]).toEqual([2]);
       expect(session.cursors.get(user.code)).toEqual([1, 2]);
       second.onmessage?.({
         target: second,
@@ -265,8 +265,7 @@ describe('RoomServer (transport facade)', () => {
       expect(send).toHaveBeenCalled();
 
       second.onclose?.({ target: second });
-      expect(dispatch).toHaveBeenLastCalledWith({ kind: 'client-left', code: user.code });
-      expect(session.clients.has(user.code)).toBe(false);
+      expect(session.clients.size).toBe(0);
       expect(session.cursors.has(user.code)).toBe(false);
     });
 
@@ -293,7 +292,7 @@ describe('RoomServer (transport facade)', () => {
       const send = vi.spyOn(current, 'send');
 
       deliver?.(replies[0]);
-      deliver?.({ kind: 'send-to', code: user.code, msgs: [{ type: ServerAction.REMOVE_ACTOR, payload: 'stale' }] });
+      deliver?.({ kind: 'send-to', joinId: 1, msgs: [{ type: ServerAction.REMOVE_ACTOR, payload: 'stale' }] });
       expect(send).not.toHaveBeenCalled();
 
       deliver?.(replies[1]);
@@ -339,7 +338,7 @@ describe('RoomServer (transport facade)', () => {
       expect(send).toHaveBeenCalledOnce();
     });
 
-    it('targets every socket for the same user without sending to other users', async () => {
+    it('targets one tab without sending to the other tabs or users', async () => {
       await initRoomWithSim();
       const first = connect(user);
       const second = connect(user);
@@ -347,9 +346,9 @@ describe('RoomServer (transport facade)', () => {
       const sends = [first, second, other].map(socket => vi.spyOn(socket, 'send'));
       const msgs = [{ type: ServerAction.REMOVE_ACTOR, payload: 'pawn' }] satisfies ServerActionMsg[];
 
-      room.handle.onRequest?.({ kind: 'send-to', code: user.code, msgs });
+      room.handle.onRequest?.({ kind: 'send-to', joinId: 2, msgs });
 
-      expect(sends[0]).toHaveBeenCalledExactlyOnceWith(JSON.stringify(msgs));
+      expect(sends[0]).not.toHaveBeenCalled();
       expect(sends[1]).toHaveBeenCalledExactlyOnceWith(JSON.stringify(msgs));
       expect(sends[2]).not.toHaveBeenCalled();
     });
@@ -793,7 +792,10 @@ describe('RoomServer (transport facade)', () => {
             guid: 'deck',
             grid: { ...grid, faceURL: service.getAssetURL(grid.faceURL, ROOM_CODE) },
             size: 2,
-            cards: cards.map(card => ({ ...card, faceURL: service.getAssetURL(card.faceURL, ROOM_CODE) })),
+            cards: [
+              { ...cards[0], faceURL: grid.backURL },
+              { ...cards[1], faceURL: service.getAssetURL(grid.faceURL, ROOM_CODE) },
+            ],
           },
         },
         { type: ServerAction.RERENDER_BAG, payload: { guid: 'bag', containedObjects: [patchedState] } },
@@ -807,6 +809,77 @@ describe('RoomServer (transport facade)', () => {
         actions[5],
       ]);
       expect(actions).toEqual(original);
+    });
+  });
+
+  describe('full saves during play', () => {
+    const card = (guid: string): UnknownActorState => ({
+      type: ActorType.CARD,
+      guid,
+      name: guid,
+      faceURL: 'face.png',
+      backURL: 'back.png',
+      cols: 1,
+      rows: 1,
+      sequence: 0,
+    });
+    const addCard = (guid: string) => new ServerBase(card(guid), CreateBox(guid, {}, sim.scene));
+
+    beforeEach(() => vi.useFakeTimers());
+
+    it('writes after the game load, so resuming selects the newer state', async () => {
+      let finishLoad!: () => void;
+      vi.spyOn(roomsService, 'saveRoomGameLoad').mockReturnValue(new Promise(resolve => (finishLoad = resolve)));
+      sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      await room.init({ actorStates: [] }, 1, 1);
+      addCard('a');
+      await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+      expect(saveRoomCheckpoint).not.toHaveBeenCalled();
+      finishLoad();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(saveRoomCheckpoint).toHaveBeenCalledExactlyOnceWith(roomTable.code, sim.toState());
+    });
+
+    it('finishes the owner shutdown when an overlapping full save fails', async () => {
+      await initRoomWithSim();
+      const owner = connect(user);
+      connect(otherUser);
+      let failSave!: (error: Error) => void;
+      saveRoomCheckpoint.mockReturnValueOnce(new Promise<void>((_, reject) => (failSave = reject)));
+      addCard('a');
+      await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+      expect(saveRoomCheckpoint).toHaveBeenCalledOnce();
+
+      sendClose(owner);
+      owner.onclose?.({ target: owner });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(saveRoomState).not.toHaveBeenCalled();
+      failSave(new Error('transient failure'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(saveRoomState).toHaveBeenCalledOnce();
+      expect(sim.scene.isDisposed).toBe(true);
+    });
+
+    it('delivers a release sent while a failing shutdown was in progress', async () => {
+      await initRoomWithSim();
+      const owner = connect(user);
+      const player = connect(otherUser);
+      const actor = addCard('a');
+      const send = (type: ClientAction) =>
+        player.onmessage?.({ target: player, data: JSON.stringify([{ type, payload: 'a' }]) });
+      send(ClientAction.PICK_ACTOR);
+      expect(actor.picked).toBe(otherUser.code);
+      let failSave!: (error: Error) => void;
+      saveRoomState.mockReturnValueOnce(new Promise<void>((_, reject) => (failSave = reject)));
+      sendClose(owner);
+      send(ClientAction.RELEASE_ACTOR);
+      await vi.advanceTimersByTimeAsync(0);
+      failSave(new Error('database unavailable'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(room.isClosing).toBe(false);
+      expect(actor.picked).toBeNull();
     });
   });
 
@@ -878,7 +951,7 @@ describe('RoomServer (transport facade)', () => {
       await vi.advanceTimersByTimeAsync(0);
       send.mockClear();
       const msgs = [{ type: ServerAction.CLOSED, payload: null }] satisfies ServerActionMsg[];
-      room.handle.onRequest?.({ kind: 'send-to', code: user.code, msgs });
+      room.handle.onRequest?.({ kind: 'send-to', joinId: 1, msgs });
       room.wss.clients.add(socket as never);
       room.handle.onRequest?.({ kind: 'broadcast', msgs });
       const newcomer = connect(otherUser);

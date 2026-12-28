@@ -32,6 +32,7 @@ export class RoomServer {
   clients = new Map<WebSocket, ValidatedUser>();
   closeTimeout: NodeJS.Timeout | undefined;
 
+  private readonly joinIds = new Map<WebSocket, number>();
   private readonly awaitingState = new Map<WebSocket, number>();
   private nextJoinId = 0;
   private pingInterval: NodeJS.Timeout | undefined;
@@ -98,6 +99,7 @@ export class RoomServer {
     ws.onclose = event => this.onClose(event);
 
     const joinId = ++this.nextJoinId;
+    this.joinIds.set(ws, joinId);
     this.awaitingState.set(ws, joinId);
     this.handle.dispatch({ kind: 'client-joined', client: this.toClientData(user), joinId });
   }
@@ -117,7 +119,8 @@ export class RoomServer {
   }
 
   private onMessage(event: WebSocket.MessageEvent, user: ValidatedUser): void {
-    if (this.closing) return;
+    const joinId = this.joinIds.get(event.target);
+    if (this.disposed || joinId === undefined) return;
     RoomServer.logger.debug(`Received message: ${JSON.stringify(event.data)}`);
     let actions: ClientActionMsg[];
     try {
@@ -128,20 +131,22 @@ export class RoomServer {
     }
 
     if (this.room.authorId === user.userId && actions.some(action => action.type === ClientAction.CLOSE)) {
-      return this.requestClose();
+      if (!this.closing) this.requestClose();
     }
 
-    this.handle.dispatch({ kind: 'client-message', code: user.code, actions });
+    // Keep releases in case the room fails to close. A client will not repeat them.
+    if (this.closing) actions = actions.filter(action => action.type === ClientAction.RELEASE_ACTOR);
+    if (actions.length === 0) return;
+    this.handle.dispatch({ kind: 'client-message', joinId, actions });
   }
 
   private onClose(event: WebSocket.CloseEvent): void {
     RoomServer.logger.log(`Client disconnecting from room ${this.room.roomId}`);
-    const user = this.clients.get(event.target);
+    const joinId = this.joinIds.get(event.target);
     this.clients.delete(event.target);
+    this.joinIds.delete(event.target);
     this.awaitingState.delete(event.target);
-    if (user && ![...this.clients.values()].some(client => client.code === user.code)) {
-      this.handle.dispatch({ kind: 'client-left', code: user.code });
-    }
+    if (joinId !== undefined) this.handle.dispatch({ kind: 'client-left', joinId });
 
     this.scheduleClose();
     RoomServer.logger.log(`Client disconnected from room ${this.room.roomId}`);
@@ -179,6 +184,7 @@ export class RoomServer {
     try {
       switch (request.kind) {
         case 'save-progress-update':
+        case 'save-checkpoint':
         case 'save-game-load':
         case 'save-final-state':
           return this.queueSave(request);
@@ -187,7 +193,7 @@ export class RoomServer {
         case 'broadcast':
           return this.broadcast(request.msgs);
         case 'send-to':
-          return this.sendToClientSockets(request.code, this.patchActionAssetURLs(request.msgs));
+          return this.sendToConnection(request.joinId, this.patchActionAssetURLs(request.msgs));
         case 'close-failed':
           return this.resumeRoom();
         case 'close-room':
@@ -242,8 +248,11 @@ export class RoomServer {
   private async persist(request: SimulationSaveRequest): Promise<void> {
     switch (request.kind) {
       case 'save-progress-update':
+      case 'save-checkpoint':
         try {
-          await this.roomsService.saveRoomProgressUpdate(this.room.code, request.update);
+          if (request.kind === 'save-checkpoint')
+            await this.roomsService.saveRoomCheckpoint(this.room.code, request.save);
+          else await this.roomsService.saveRoomProgressUpdate(this.room.code, request.update);
         } catch (error) {
           if (!this.disposed) this.handle.dispatch({ kind: 'progress-saved', success: false });
           throw error;
@@ -311,11 +320,9 @@ export class RoomServer {
     this.wss.clients.forEach(client => Channel.send(client, msg));
   }
 
-  private sendToClientSockets(code: string, msg: MSG): void {
-    for (const [ws, user] of this.clients) {
-      if (user.code === code && !this.awaitingState.has(ws)) {
-        Channel.send(ws, msg);
-      }
+  private sendToConnection(joinId: number, msg: MSG): void {
+    for (const [ws, id] of this.joinIds) {
+      if (id === joinId && !this.awaitingState.has(ws)) Channel.send(ws, msg);
     }
   }
 }

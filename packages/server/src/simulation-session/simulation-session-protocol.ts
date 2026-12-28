@@ -27,8 +27,8 @@ export type SimulationSessionCommand = SimulationSessionInit | SimulationSession
 
 export type SimulationSessionAction =
   | { kind: 'client-joined'; joinId: number; client: SimulationSessionClientData }
-  | { kind: 'client-left'; code: string }
-  | { kind: 'client-message'; code: string; actions: ClientActionMsg[] }
+  | { kind: 'client-left'; joinId: number }
+  | { kind: 'client-message'; joinId: number; actions: ClientActionMsg[] }
   | { kind: 'close-room' }
   | { kind: 'resume-room' }
   | { kind: 'finalize-close' }
@@ -42,11 +42,12 @@ export type SimulationSessionRequest =
   | { kind: 'close-failed'; message: string }
   | { kind: 'state'; throughJoinId: number; state: SimulationStateSave; progress: DownloadProgressPld }
   | { kind: 'broadcast'; msgs: MSG }
-  | { kind: 'send-to'; code: string; msgs: MSG }
+  | { kind: 'send-to'; joinId: number; msgs: MSG }
   | SimulationSaveRequest
   | { kind: 'close-room' };
 
 export type SimulationSaveRequest =
   | { kind: 'save-progress-update'; update: SimulationStateUpdate }
+  | { kind: 'save-checkpoint'; save: SimulationStateSave }
   | { kind: 'save-game-load'; gameId: number; gameVersion: number }
   | { kind: 'save-final-state'; save: SimulationStateSave };

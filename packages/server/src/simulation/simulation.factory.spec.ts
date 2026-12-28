@@ -90,6 +90,18 @@ describe('SimulationFactory', () => {
       expect(mockOnSucceed).toHaveBeenCalledTimes(1);
     });
 
+    it('releases incoming identity reservations after a failed load', async () => {
+      vi.spyOn(Actor, 'fromState').mockResolvedValue(null);
+      const sim = await factory.create({
+        actorStates: [{ type: 0, guid: 'failed', name: '', model: { meshURL: '' } }],
+      });
+      try {
+        expect(sim.scene.getUniqueGUID('failed')).toBe('failed');
+      } finally {
+        sim.dispose();
+      }
+    });
+
     it('calls onFailed for failed actors', async () => {
       const mockOnFailed = vi.fn();
       const initialState = {

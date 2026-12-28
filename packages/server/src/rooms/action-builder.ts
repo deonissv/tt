@@ -1,6 +1,7 @@
 import type { CursorsPld, MsgMap, RerenderBagPld, RerenderDeckPld, ServerActionMsg } from '@tt/actions';
 import { ServerAction } from '@tt/actions';
 import { DEFAULT_POSITION, DEFAULT_ROTATION, DEFAULT_SCALE } from '@tt/actors';
+import { can, Capability } from '@tt/rules';
 import {
   ActorType,
   type ActorBaseState,
@@ -13,6 +14,7 @@ import {
   type UnknownActorState,
 } from '@tt/states';
 import { vecFloatCompare } from '@tt/utils';
+import { facePointsDown } from '../simulation/card-orientation';
 import { cardIsFaceDown } from './card-visibility';
 import type { ServerBase } from '../simulation/actors';
 
@@ -20,7 +22,11 @@ export class ActionBuilder {
   prevCursors: string | null = null;
   prevSimState: SimulationStateSave | null = null;
   private prevObservedSimState: string | null = null;
-  sim: { actors: readonly Pick<ServerBase, 'guid' | 'picked'>[] };
+  private previousActors?: WeakSet<object>;
+  // A draw keeps its identity when its deck collapses, even if a different
+  // deck used the same GUID in the previous snapshot.
+  private readonly deliveredBagDraws = new WeakSet<object>();
+  sim: { actors: readonly Pick<ServerBase, 'guid' | 'picked' | 'heldFromGuid' | 'bagDraw' | 'dragId'>[] };
 
   getActions(cursors: CursorsPld, simState: SimulationStateSave): ServerActionMsg[] | null {
     const actions: ServerActionMsg[] = [];
@@ -48,20 +54,32 @@ export class ActionBuilder {
     };
   }
 
+  resetBaseline(state: SimulationStateSave): void {
+    this.prevSimState = structuredClone(state);
+    this.prevObservedSimState = JSON.stringify(state);
+    this.previousActors = new WeakSet(this.sim?.actors ?? []);
+  }
+
   getSimActions(simState: SimulationStateSave, guidFilter?: ReadonlySet<string>): ServerActionMsg[] {
+    // A draw can reuse a disposed actor's GUID before the next broadcast,
+    // even when the replacement has the same serialized state.
+    const actors = this.sim?.actors ?? [];
+    const newActors = actors.filter(actor => this.previousActors && !this.previousActors.has(actor));
     if (guidFilter) {
       this.prevObservedSimState = null;
     } else {
       const observedState = JSON.stringify(simState);
-      if (observedState === this.prevObservedSimState) return [];
+      if (observedState === this.prevObservedSimState && !newActors.length) return [];
       this.prevObservedSimState = observedState;
     }
+    this.previousActors = new WeakSet(actors);
 
     if (!this.prevSimState) {
       this.prevSimState = structuredClone(simState);
       return [];
     }
-    const actions = this._getSimActions(this.prevSimState, simState, guidFilter);
+    const newGuids = new Set(newActors.map(actor => actor.guid));
+    const actions = this._getSimActions(this.prevSimState, simState, guidFilter, newGuids);
     if (actions.length > 0) {
       // Small movements accumulate only if the baseline advances with sent updates.
       this.prevSimState = this.advanceDeliveredState(this.prevSimState, actions);
@@ -132,7 +150,9 @@ export class ActionBuilder {
     prevState: SimulationStateSave,
     state: SimulationStateSave,
     guidFilter?: ReadonlySet<string>,
+    newGuids: ReadonlySet<string> = new Set(),
   ): ServerActionMsg[] {
+    const removals: ServerActionMsg[] = [];
     const actions: ServerActionMsg[] = [];
 
     const prevActorStates = prevState.actorStates ?? [];
@@ -152,17 +172,21 @@ export class ActionBuilder {
       const prevActorState = prevState.actorStates?.find(actorState => actorState.guid === guid);
       if (!actorState && !prevActorState) return;
 
-      if (!actorState && prevActorState) {
-        actions.push({ type: ServerAction.REMOVE_ACTOR, payload: guid });
-        return;
+      const replaced = prevActorState && actorState && (prevActorState.type !== actorState.type || newGuids.has(guid));
+      if (prevActorState && (!actorState || replaced)) {
+        removals.push({ type: ServerAction.REMOVE_ACTOR, payload: guid });
       }
-      if (!prevActorState && actorState) {
-        const clientId = actors.find(a => a.guid === guid)!.picked;
+      if (actorState && (!prevActorState || replaced)) {
+        const { picked: clientId, heldFromGuid, bagDraw, dragId } = actors.find(a => a.guid === guid)!;
         if (clientId) {
+          const firstBagSpawn = bagDraw && !this.deliveredBagDraws.has(bagDraw);
+          if (bagDraw) this.deliveredBagDraws.add(bagDraw);
           actions.push({
             type: ServerAction.SPAWN_PICKED_ACTOR,
             payload: {
-              clientId: clientId,
+              clientId,
+              ...(dragId !== undefined && { dragId }),
+              ...(firstBagSpawn ? { fromBagGuid: bagDraw.guid } : heldFromGuid && { heldFromGuid }),
               state: actorState,
             },
           });
@@ -225,17 +249,21 @@ export class ActionBuilder {
       }
     });
 
-    return actions;
+    // A replacement may reuse another actor's GUID. Clients must see both
+    // that removal and the held deck's removal before accepting the handoff.
+    return removals.length ? removals.concat(actions) : actions;
   }
 
   private getCardReveal(
-    prevState: ActorBaseState,
-    currentState: ActorBaseState,
+    prevState: UnknownActorState,
+    currentState: UnknownActorState,
   ): MsgMap[ServerAction.RERENDER_CARD] | null {
-    if (prevState.type !== ActorType.CARD || currentState.type !== ActorType.CARD) return null;
-    if (!cardIsFaceDown(prevState) || cardIsFaceDown(currentState)) return null;
+    if (!cardIsFaceDown(prevState) || !can(currentState, Capability.HeldReveal)) return null;
 
-    const card = currentState as CardState;
+    return facePointsDown(currentState) ? null : this.cardReveal(currentState);
+  }
+
+  cardReveal(card: CardState): MsgMap[ServerAction.RERENDER_CARD] {
     return {
       type: ServerAction.RERENDER_CARD,
       payload: {
@@ -265,8 +293,13 @@ export class ActionBuilder {
       prevState.transformation?.rotation ?? DEFAULT_ROTATION,
       currentState.transformation?.rotation ?? DEFAULT_ROTATION,
     );
-    if (!updateRotation && cardIsFaceDown(prevState) === cardIsFaceDown(currentState)) return null;
-    return currentState.transformation?.rotation;
+    // Joining players receive a redacted snapshot even for a tiny turn past edge-on.
+    // Keep the shared rotation baseline on the same side so the next reveal reaches them.
+    const flipped =
+      can(currentState as UnknownActorState, Capability.CardFaces) &&
+      facePointsDown(prevState) !== facePointsDown(currentState);
+    if (!updateRotation && !flipped) return null;
+    return currentState.transformation?.rotation ?? DEFAULT_ROTATION;
   }
 
   getActorScaleUpdate(prevState: ActorBaseState, currentState: ActorBaseState): Transformation['scale'] | null {
@@ -280,7 +313,8 @@ export class ActionBuilder {
 
   getDeckRerender(prevState: UnknownActorState, currentState: UnknownActorState): RerenderDeckPld | null {
     if (prevState.type !== ActorType.DECK || currentState.type !== ActorType.DECK) return null;
-    if (JSON.stringify(prevState.cards) === JSON.stringify(currentState.cards)) return null;
+    const flipped = currentState.cards.length > 0 && facePointsDown(prevState) !== facePointsDown(currentState);
+    if (!flipped && JSON.stringify(prevState.cards) === JSON.stringify(currentState.cards)) return null;
 
     const rerenderPld = this.getRerenderDeckPld(currentState, prevState);
     return rerenderPld;
@@ -299,8 +333,10 @@ export class ActionBuilder {
 
     return {
       guid: deckState.guid,
+      ...(facePointsDown(deckState) && { faceDown: true }),
       grid: {
         faceURL: faceCard.faceURL,
+        faceAspectRatio: faceCard.faceAspectRatio,
         backURL: backCard.backURL,
         cols: faceCard.cols,
         rows: faceCard.rows,

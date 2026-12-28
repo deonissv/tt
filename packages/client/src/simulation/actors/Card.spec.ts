@@ -1,4 +1,5 @@
 import { CreateBox, NullEngine, Scene, Texture } from '@babylonjs/core';
+import { Loader } from '@tt/loader';
 import { ActorType, type CardState } from '@tt/states';
 import { Card } from './Card';
 
@@ -26,6 +27,17 @@ describe('card texture loading', () => {
     vi.restoreAllMocks();
     scene.dispose();
     engine.dispose();
+  });
+
+  it('keeps the authoritative width when a reveal still lacks the face texture', async () => {
+    vi.spyOn(Loader, 'loadMesh').mockResolvedValue(CreateBox('card', {}, scene));
+    vi.spyOn(Loader, 'loadTexture').mockImplementation(url =>
+      Promise.resolve(url === state.backURL ? new Texture(null, scene) : null),
+    );
+    const card = await Card.fromState({ ...state, faceAspectRatio: 2 }, scene);
+    expect(card!.model.scaling.x).toBeCloseTo(3.2);
+    await card!.rerenderCard(state);
+    expect(card!.model.scaling.x).toBeCloseTo(3.2);
   });
 
   it('keeps a drawn card visible while its face loads and applies its eventual aspect ratio', () => {

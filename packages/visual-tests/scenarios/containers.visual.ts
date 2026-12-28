@@ -43,7 +43,7 @@ for (const actor of ['7a0b0b', 'fb31d5', '51d35d'].map(manifestActor)) {
         const beforeIdentities = actorIdentityList(before);
 
         const start = points[guid];
-        const end = [start[0] + 48, start[1] + 24];
+        const end = guid === 'fb31d5' ? coordinates.destinations['clear-table'] : [start[0] + 48, start[1] + 24];
         await page.locator('canvas').focus();
         await page.mouse.move(start[0], start[1]);
         await waitForRenderedFrames(page);
@@ -232,7 +232,7 @@ test.describe(() => {
       const before = (await captureRoom(room)).state;
       const start = points[deck.guid];
       // The deck is the only fixture actor, leaving the middle of the table clear.
-      const end = [640, 360];
+      const end = coordinates.destinations['clear-table'];
       await page.locator('canvas').focus();
       await page.mouse.move(start[0], start[1]);
       await waitForRenderedFrames(page);
@@ -471,13 +471,12 @@ test.describe(() => {
       const server = await captureRoom(room);
       expect(connection.connectionCount, 'an empty deck must not reconnect').toBe(1);
       expect(server.downloadProgress).toMatchObject({ failed: 0, succeeded: 1, total: 1 });
-      expect(server.state.actorStates).toHaveLength(1);
-      expect(server.state.actorStates?.find(actor => actor.guid === 'fb31d5')).toMatchObject({ cards: [] });
+      expect(server.state.actorStates).toHaveLength(0);
     },
   );
 });
 
-for (const actor of [bag, deck, tileStack]) {
+for (const actor of [bag, tileStack]) {
   test.describe(() => {
     test.use({ actorGuids: [actor.guid], fixtureVariant: 'depleting-containers' });
     test(
@@ -556,7 +555,7 @@ test.describe(() => {
         observerMessages.push(...(JSON.parse(String(payload)) as ServerActionMsg[]));
       });
       const start = coordinates.profiles['face-down-deck'].fb31d5;
-      const end = [start[0] + 48, start[1] + 24];
+      const end = coordinates.destinations['clear-table'];
       await page.locator('canvas').focus();
       await page.mouse.move(start[0], start[1]);
       await waitForRenderedFrames(page);
@@ -618,7 +617,8 @@ test.describe(() => {
       // verifies that the observer renders the same back and physical shape.
       await expectMatchingCanvases(testInfo, 'face-down-deck-extraction', [page, guestPlayer!.page]);
       const beforeReveal = await captureCanvases([page, guestPlayer!.page]);
-      await page.mouse.move(end[0], end[1]);
+      const landed = coordinates.destinations['face-down-card'];
+      await page.mouse.move(landed[0], landed[1]);
       await waitForRenderedFrames(page);
       await expectClientAction(connection, ClientAction.FLIP, () => page.keyboard.press('KeyF'), drawnGuid);
       await expect

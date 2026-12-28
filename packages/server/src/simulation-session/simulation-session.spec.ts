@@ -155,18 +155,18 @@ describe('SimulationSession', () => {
 
     session.dispatch({
       kind: 'client-message',
-      code: ALICE.code,
+      joinId: 1,
       actions: [{ type: ClientAction.PICK_ACTOR, payload: 'box' }],
     });
     session.dispatch({
       kind: 'client-message',
-      code: ALICE.code,
+      joinId: 1,
       actions: [{ type: ClientAction.MOVE_ACTOR, payload: { guid: 'box', position: [2, 3] } }],
     });
     runTicks(3);
     session.dispatch({
       kind: 'client-message',
-      code: ALICE.code,
+      joinId: 1,
       actions: [{ type: ClientAction.RELEASE_ACTOR, payload: 'box' }],
     });
     runTicks(2);
@@ -210,7 +210,7 @@ describe('SimulationSession', () => {
     expect(requests).toEqual([
       {
         kind: 'send-to',
-        code: ALICE.code,
+        joinId: 1,
         msgs: [{ type: ServerAction.MOVE_ACTOR, payload: { guid: 'box', position: [7, 0, 0] } }],
       },
     ]);
@@ -226,7 +226,7 @@ describe('SimulationSession', () => {
     expect(requests).toEqual([
       {
         kind: 'send-to',
-        code: ALICE.code,
+        joinId: 1,
         msgs: [{ type: ServerAction.RERENDER_TILE_STACK, payload: { guid: stack.guid, size: 2 } }],
       },
     ]);
@@ -416,7 +416,7 @@ describe('SimulationSession', () => {
       );
       session.dispatch({
         kind: 'client-message',
-        code: ALICE.code,
+        joinId: 1,
         actions: [{ type: ClientAction.PICK_ITEM, payload: 'bag' }],
       });
 
@@ -438,7 +438,7 @@ describe('SimulationSession', () => {
       );
       session.dispatch({
         kind: 'client-message',
-        code: ALICE.code,
+        joinId: 1,
         actions: [{ type: ClientAction.PICK_ITEM, payload: 'bag' }],
       });
 

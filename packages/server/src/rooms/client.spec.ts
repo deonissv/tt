@@ -1,6 +1,6 @@
 import type { MsgMap, ServerActionMsg } from '@tt/actions';
 import { ServerAction } from '@tt/actions';
-import { ActorType } from '@tt/states';
+import { ActorType, type BagState, type DeckState } from '@tt/states';
 import type { ValidatedUser } from '../auth/validated-user';
 import { Client } from './client';
 
@@ -40,6 +40,72 @@ describe('Client', () => {
       expect(client.pickHeight).toBe(1.5);
       expect(client.rotationStep).toBe(Math.PI / 18);
     });
+  });
+
+  describe('cards inside bags', () => {
+    const hidden = { faceURL: 'back.png', cols: 1, rows: 1, sequence: 0 };
+    const card = {
+      type: ActorType.CARD as const,
+      guid: 'a',
+      name: 'a',
+      faceURL: 'private.png',
+      backURL: 'back.png',
+      cols: 2,
+      rows: 2,
+      sequence: 3,
+    };
+    const deck: DeckState = {
+      type: ActorType.DECK,
+      guid: 'deck',
+      name: 'Deck',
+      cards: [card, { ...card, guid: 'b' }],
+      transformation: { rotation: [Math.PI, 0, 0] },
+    };
+    const bagOf = (guid: string, containedObjects: BagState['containedObjects']): BagState => ({
+      type: ActorType.BAG,
+      guid,
+      name: 'Bag',
+      containedObjects,
+    });
+
+    it('keeps loose cards and face-up decks hidden even from the player holding the bag', () => {
+      const bag = bagOf('bag', [card, { ...deck, transformation: { rotation: [0, 0, 0] } }]);
+      const original = structuredClone(bag);
+
+      const [message] = client.prepareMessage(null, [
+        { type: ServerAction.SPAWN_PICKED_ACTOR, payload: { clientId: user.code, state: bag } },
+      ]);
+
+      expect(message).toMatchObject({
+        payload: { state: { containedObjects: [hidden, { cards: [hidden, hidden] }] } },
+      });
+      expect(bag).toEqual(original);
+    });
+
+    it.each([ServerAction.SPAWN_ACTOR, ServerAction.SPAWN_PICKED_ACTOR, ServerAction.RERENDER_BAG] as const)(
+      'hides a face-down deck inside nested bags for an observer receiving %s',
+      type => {
+        const outer = bagOf('outer', [bagOf('bag', [deck])]);
+        const original = structuredClone(outer);
+        let action: ServerActionMsg;
+        if (type === ServerAction.SPAWN_PICKED_ACTOR) {
+          action = { type, payload: { clientId: 'someone-else', state: outer } };
+        } else if (type === ServerAction.RERENDER_BAG) {
+          action = { type, payload: { guid: outer.guid, containedObjects: outer.containedObjects } };
+        } else {
+          action = { type, payload: outer };
+        }
+
+        const [message] = client.prepareMessage(null, [action]);
+
+        const redacted = { containedObjects: [{ containedObjects: [{ cards: [hidden, hidden] }] }] };
+        expect(message).toMatchObject({
+          type,
+          payload: type === ServerAction.SPAWN_PICKED_ACTOR ? { state: redacted } : redacted,
+        });
+        expect(outer).toEqual(original);
+      },
+    );
   });
 
   describe('prepareMessage', () => {

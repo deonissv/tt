@@ -21,16 +21,23 @@ export class TileStack extends ServerBase<TileStackState> {
     return containerSize(this.toState()) ?? 0;
   }
 
-  async pickItem(clientId: string, pickHeight: number): Promise<ServerBase | null> {
+  async pickItem(clientId: string, pickHeight: number, dragId?: string): Promise<ServerBase | null> {
     const state = this.toState();
     if (state.size < 2) return null;
     const { size: _size, ...tileData } = structuredClone(state);
     const child: TileState = { ...tileData, type: ActorType.TILE };
     this.setSize(state.size - 1);
-    return spawnDrawnItem(this, child, clientId, pickHeight, () => {
-      // Restore this reservation without undoing other completed draws.
-      this.setSize(this.toState().size + 1);
-    });
+    return spawnDrawnItem(
+      this,
+      child,
+      clientId,
+      pickHeight,
+      () => {
+        // Restore this reservation without undoing other completed draws.
+        this.setSize(this.toState().size + 1);
+      },
+      dragId,
+    );
   }
 
   private setSize(size: number): void {

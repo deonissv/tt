@@ -14,14 +14,14 @@ export interface TextureBounds {
 }
 
 export const FlatModel = (model: Mesh, faceTexture?: TextureBounds, backTexture?: TextureBounds): Mesh => {
-  const mat = new MultiMaterial('card');
+  const mat = new MultiMaterial('card', model.getScene());
 
-  const baseMat = new StandardMaterial('material');
+  const baseMat = new StandardMaterial('material', model.getScene());
   mat.subMaterials.push(baseMat);
   let matIndex = 0;
 
   if (faceTexture) {
-    const matFace = new StandardMaterial('face');
+    const matFace = new StandardMaterial('face', model.getScene());
     matFace.diffuseTexture = faceTexture.texture;
     new SubMesh(
       ++matIndex,
@@ -35,7 +35,7 @@ export const FlatModel = (model: Mesh, faceTexture?: TextureBounds, backTexture?
   }
 
   if (backTexture) {
-    const matBack = new StandardMaterial('back');
+    const matBack = new StandardMaterial('back', model.getScene());
     matBack.diffuseTexture = backTexture.texture;
     new SubMesh(
       ++matIndex,

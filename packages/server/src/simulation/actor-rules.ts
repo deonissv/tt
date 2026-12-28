@@ -1,9 +1,10 @@
 import { can as canState, type Capability, type PlayerCtx } from '@tt/rules';
 import type { UnknownActorState } from '@tt/states';
-import type { Bag, Deck, ServerBase, ServerDie, TileStack } from './actors';
+import type { Bag, Card, Deck, ServerBase, ServerDie, TileStack } from './actors';
 
 // ServerActorBuilder constructs the actor class matching its state type.
 // These predicates add server method types to the shared permission rules.
+export function can(actor: ServerBase, capability: Capability.DeckMerge, ctx?: PlayerCtx): actor is Card | Deck;
 export function can(
   actor: ServerBase,
   capability: Capability.Container,

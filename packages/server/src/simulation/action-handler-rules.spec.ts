@@ -77,7 +77,13 @@ describe('ActionHandler portable rules', () => {
 
     await handler.handlePickItem('bag');
 
-    expect(actor.spies.pickItem).toHaveBeenCalledWith(player.code, player.pickHeight);
+    expect(actor.spies.pickItem).toHaveBeenCalledWith(
+      player.code,
+      player.pickHeight,
+      undefined,
+      player.connectionId,
+      expect.any(Function),
+    );
   });
 
   it('allows extraction from a locked container like Tabletop Simulator does', async () => {
@@ -87,7 +93,13 @@ describe('ActionHandler portable rules', () => {
 
     await handler.handlePickItem('bag');
 
-    expect(actor.spies.pickItem).toHaveBeenCalledWith(player.code, player.pickHeight);
+    expect(actor.spies.pickItem).toHaveBeenCalledWith(
+      player.code,
+      player.pickHeight,
+      undefined,
+      player.connectionId,
+      expect.any(Function),
+    );
   });
 
   it('rejects grabbing a locked container before invoking runtime behavior', () => {

@@ -1,30 +1,33 @@
 import { Scene } from '@babylonjs/core/scene';
 import { SharedBase } from '@tt/actors';
-import { UUIDv4 } from '@tt/utils';
+import { isReusableGuid, UUIDv4 } from '@tt/utils';
 
 import { ActorChangeJournal } from './change-journal';
 
 const GET_GUID_ATTEMPTS = 1000000;
 export class SimulationSceneBase extends Scene {
-  private readonly reservedGUIDs = new Set<string>();
+  // Several players can still address the same deck through separate draws.
+  private readonly reservedGUIDs = new Map<string, number>();
 
   readonly journal = new ActorChangeJournal();
 
   private getUsedGUIDs(): Set<string> {
-    return new Set([...this.actors.map(actor => actor.guid), ...this.reservedGUIDs]);
+    return new Set([...this.actors.map(actor => actor.guid), ...this.reservedGUIDs.keys()]);
   }
 
   reserveGUID(guid: string): void {
-    this.reservedGUIDs.add(guid);
+    this.reservedGUIDs.set(guid, (this.reservedGUIDs.get(guid) ?? 0) + 1);
   }
 
   releaseGUID(guid: string): void {
-    this.reservedGUIDs.delete(guid);
+    const count = this.reservedGUIDs.get(guid);
+    if (count && count > 1) this.reservedGUIDs.set(guid, count - 1);
+    else this.reservedGUIDs.delete(guid);
   }
 
   getUniqueGUID(preferredGUID?: string): string {
     const guids = this.getUsedGUIDs();
-    if (preferredGUID !== undefined && !guids.has(preferredGUID)) {
+    if (isReusableGuid(preferredGUID) && !guids.has(preferredGUID)) {
       this.reserveGUID(preferredGUID);
       return preferredGUID;
     }

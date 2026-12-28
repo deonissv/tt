@@ -38,8 +38,8 @@ export class Simulation extends SimulationBase {
     this.scene.getPhysicsEngine()?.setSubTimeStep(1000 / 60);
   }
 
-  static async actorFromState(actorState: UnknownActorState): Promise<ServerBase | null> {
-    return await this.actorBuilder.build(actorState);
+  static async actorFromState(actorState: UnknownActorState, reservedGuid?: string): Promise<ServerBase | null> {
+    return await this.actorBuilder.build(actorState, reservedGuid);
   }
 
   static async tableFromState(tableState: TableState): Promise<ServerBase | null> {

@@ -1,3 +1,5 @@
+import { isReusableGuid } from '@tt/utils';
+import { cardPose } from './card-orientation';
 import { ActorBuilder } from '@tt/simulation';
 import type {
   ActorState,
@@ -46,7 +48,7 @@ import {
 import { PawnToken } from './actors/pawnToken';
 
 export class ServerActorBuilderFactory extends ActorBuilder {
-  async build(actorState: UnknownActorState): Promise<ServerBase | null> {
+  async build(actorState: UnknownActorState, reservedGuid?: string): Promise<ServerBase | null> {
     switch (actorState.type) {
       case ActorType.ACTOR:
         return await this.buildActor(actorState);
@@ -55,6 +57,15 @@ export class ServerActorBuilderFactory extends ActorBuilder {
       case ActorType.CARD:
         return await this.buildCard(actorState);
       case ActorType.DECK:
+        if (actorState.cards.length === 0) return null;
+        if (actorState.cards.length === 1) {
+          // A temporary live deck would be available to other players during asset loading.
+          const { cards, transformation, locked, sleeping } = actorState;
+          const card = cards[0];
+          const pose = cardPose(transformation, card.returnScale);
+          const reuse = card.guid === reservedGuid && isReusableGuid(card.guid);
+          return await Card.fromState({ ...card, transformation: pose, locked, sleeping }, !reuse);
+        }
         return await this.buildDeck(actorState);
       case ActorType.DIE4:
         return await this.buildDie4(actorState);

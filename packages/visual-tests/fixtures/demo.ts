@@ -15,6 +15,7 @@ const ACTOR_GUIDS = new Set(ACTOR_MANIFEST.map(actor => actor.guid));
 
 type FixtureVariant =
   | 'default'
+  | 'group-decks'
   | 'depleting-containers'
   | 'empty-bag'
   | 'empty-deck'
@@ -45,6 +46,18 @@ const getActor = <T extends UnknownActorState>(state: SimulationStateSave, guid:
 };
 
 const applyVariant = (state: SimulationStateSave, variant: FixtureVariant): void => {
+  if (variant === 'group-decks') {
+    const deck = getActor<DeckState>(state, 'fb31d5');
+    const other = getActor(state, '8ac7c6');
+    const replacement: DeckState = {
+      ...structuredClone(deck),
+      guid: other.guid,
+      transformation: other.transformation,
+      cards: deck.cards.slice(0, 3),
+    };
+    state.actorStates![state.actorStates!.indexOf(other)] = replacement;
+    deck.cards = deck.cards.slice(3);
+  }
   if (variant === 'repeated-deck-card-guids') {
     const deck = getActor<DeckState>(state, 'fb31d5');
     // The Munchkin save reuses card GUIDs within decks. The third draw
@@ -58,7 +71,7 @@ const applyVariant = (state: SimulationStateSave, variant: FixtureVariant): void
     const bag = getActor<BagState>(state, '7a0b0b');
     const deck = getActor<DeckState>(state, 'fb31d5');
     bag.containedObjects = bag.containedObjects.slice(-1);
-    deck.cards = deck.cards.slice(-1);
+    deck.cards = deck.cards.slice(-2);
     // Rectangle felt is at Y=0.85; avoid dropping a thin deck from the default Y=4.
     deck.transformation!.position![1] = 1;
     getActor<TileStackState>(state, '51d35d').size = 2;

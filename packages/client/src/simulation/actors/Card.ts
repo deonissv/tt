@@ -1,12 +1,15 @@
+import type { Scene } from '@babylonjs/core/scene';
 import type { Texture } from '@babylonjs/core/Materials/Textures/texture';
 import type { MultiMaterial } from '@babylonjs/core/Materials/multiMaterial';
 import type { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial';
 import type { Mesh } from '@babylonjs/core/Meshes/mesh';
-import { CardMixin, FlatModel } from '@tt/actors';
+import { CARD_MODEL_WIDTH, CardMixin, FlatModel } from '@tt/actors';
 import { Loader } from '@tt/loader';
 import type { CardGrid, CardState } from '@tt/states';
+import { isPositiveFinite } from '@tt/utils';
 import { AssetsManager } from './AssetsManages';
 import { ClientBase } from './ClientBase';
+import { RevealTextures } from './RevealTextures';
 
 const CARD_VERT_START = 0; //model.subMeshes[0].verticesStart
 const CARD_VERT_COUNT = 137; // model.subMeshes[0].verticesCount;
@@ -21,26 +24,49 @@ const CARD_BACK_INDEX_COUNT = 60;
 
 // card width: 3.2 x 2
 export class Card extends CardMixin(ClientBase<CardState>) {
+  private readonly reveal = new RevealTextures(this);
+  private incomplete = false;
+
   constructor(state: CardState, model: Mesh, faceTexture: Texture, backTexture: Texture) {
     const cardModel = Card.getCardModel(model, faceTexture, backTexture, state);
     super(state, cardModel);
   }
 
-  static async fromState(state: CardState): Promise<Card | null> {
-    const model = await Loader.loadMesh(AssetsManager.CARD_MODEL_URL);
-
-    if (!model) {
-      return null;
+  static async loadAssets(
+    faceURL: string,
+    backURL: string,
+    scene?: Scene,
+  ): Promise<{ model: Mesh; face: Texture; back: Texture; incomplete: boolean } | null> {
+    // A single usable side is enough to keep the actor visible and pickable.
+    const [face, back] = await Promise.all(
+      [faceURL, backURL].map(url => Loader.loadTexture(url, scene).catch(() => null)),
+    );
+    // An invalid image must not remove the card from play. A missing one is retried as a new spawn.
+    if (face || back || [faceURL, backURL].some(url => Loader.isUndecodable(url, scene))) {
+      const model = await Loader.loadMesh(AssetsManager.CARD_MODEL_URL, scene).catch(() => null);
+      if (model) {
+        return {
+          model,
+          face: face ?? RevealTextures.placeholder(model.getScene()),
+          back: back ?? RevealTextures.placeholder(model.getScene()),
+          incomplete: !face || !back,
+        };
+      }
     }
+    face?.dispose();
+    back?.dispose();
+    return null;
+  }
 
-    const faceTexture = await Loader.loadTexture(state.faceURL);
-    const backTexture = await Loader.loadTexture(state.backURL);
-
-    if (!faceTexture || !backTexture) {
-      return null;
+  static async fromState(state: CardState, scene?: Scene): Promise<Card | null> {
+    const assets = await Card.loadAssets(state.faceURL, state.backURL, scene);
+    if (!assets) return null;
+    const card = new Card(state, assets.model, assets.face, assets.back);
+    if (assets.incomplete) {
+      card.incomplete = true;
+      void card.rerenderCard(state);
     }
-
-    return new Card(state, model, faceTexture, backTexture);
+    return card;
   }
 
   private static setFaceGrid(faceTexture: Texture, grid: CardGrid) {
@@ -56,49 +82,74 @@ export class Card extends CardMixin(ClientBase<CardState>) {
     faceTexture.vScale = cardHeight;
   }
 
+  private static readonly materials = new WeakMap<Mesh, MultiMaterial>();
+
   static getCardModel(model: Mesh, faceTexture: Texture, backTexture: Texture, grid: CardGrid) {
     Card.setFaceGrid(faceTexture, grid);
 
-    const cardModel = FlatModel(
-      model,
-      {
-        texture: faceTexture,
-        vertStart: CARD_VERT_START,
-        vertCount: CARD_VERT_COUNT,
-        faceIndexStart: CARD_FACE_INDEX_START,
-        faceIndexCount: CARD_FACE_INDEX_COUNT,
-      },
-      {
-        texture: backTexture,
-        vertStart: CARD_VERT_START,
-        vertCount: CARD_VERT_COUNT,
-        faceIndexStart: CARD_BACK_INDEX_START,
-        faceIndexCount: CARD_BACK_INDEX_COUNT,
-      },
-    );
+    const material = Card.materials.get(model);
+    if (material) {
+      const face = material.subMaterials[1] as StandardMaterial;
+      const back = material.subMaterials[2] as StandardMaterial;
+      const previous = new Set([face.diffuseTexture, back.diffuseTexture]);
+      face.diffuseTexture = faceTexture;
+      back.diffuseTexture = backTexture;
+      for (const texture of previous) {
+        if (texture !== faceTexture && texture !== backTexture) texture?.dispose();
+      }
+    } else {
+      FlatModel(
+        model,
+        {
+          texture: faceTexture,
+          vertStart: CARD_VERT_START,
+          vertCount: CARD_VERT_COUNT,
+          faceIndexStart: CARD_FACE_INDEX_START,
+          faceIndexCount: CARD_FACE_INDEX_COUNT,
+        },
+        {
+          texture: backTexture,
+          vertStart: CARD_VERT_START,
+          vertCount: CARD_VERT_COUNT,
+          faceIndexStart: CARD_BACK_INDEX_START,
+          faceIndexCount: CARD_BACK_INDEX_COUNT,
+        },
+      );
 
-    cardModel.scaling.x = 1.6;
-    Card.updateWidth(cardModel, faceTexture, grid);
-    return cardModel;
+      const created = model.material as MultiMaterial;
+      Card.materials.set(model, created);
+      model.onDisposeObservable.addOnce(() => created.dispose(false, true, true));
+    }
+    model.scaling.x = CARD_MODEL_WIDTH;
+    Card.updateWidth(model, faceTexture, grid);
+    return model;
+  }
+
+  private static readonly widthSources = new WeakMap<Mesh, CardGrid>();
+
+  static applyGridWidth(model: Mesh, grid: CardGrid): boolean {
+    Card.widthSources.set(model, grid);
+    const ratio = grid.faceAspectRatio;
+    if (!isPositiveFinite(ratio)) return false;
+    model.scaling.x = CARD_MODEL_WIDTH * ratio;
+    return true;
   }
 
   private static updateWidth(model: Mesh, faceTexture: Texture, grid: CardGrid) {
     const material = model.material as MultiMaterial;
+    if (Card.applyGridWidth(model, grid)) return;
     const updateWidth = () => {
       // Ignore an image that finished after another reveal or deck rerender.
       if (
+        Card.widthSources.get(model) !== grid ||
         model.isDisposed() ||
         model.material !== material ||
         (material.subMaterials[1] as StandardMaterial).diffuseTexture !== faceTexture
       )
         return;
-      if (grid.faceAspectRatio && Number.isFinite(grid.faceAspectRatio) && grid.faceAspectRatio > 0) {
-        model.scaling.x = 1.6 * grid.faceAspectRatio;
-        return;
-      }
       const { width, height } = faceTexture.getBaseSize();
       if (width > 0 && height > 0) {
-        model.scaling.x = 1.6 * (width / grid.cols / (height / grid.rows));
+        model.scaling.x = CARD_MODEL_WIDTH * (width / grid.cols / (height / grid.rows));
       }
     };
 
@@ -117,27 +168,38 @@ export class Card extends CardMixin(ClientBase<CardState>) {
    * carried a redacted face until the server says it is public now.
    */
   async rerenderCard(grid: CardGrid): Promise<void> {
+    if (this.incomplete) {
+      await this.reveal.load(
+        [grid.faceURL, grid.backURL],
+        (face, back) => {
+          this.__state = { ...this.__state, ...grid };
+          Card.getCardModel(this.model, face, back, this.__state);
+        },
+        () => {
+          this.incomplete = false;
+        },
+      );
+      return;
+    }
     if (
       this.__state.faceURL === grid.faceURL &&
       this.__state.backURL === grid.backURL &&
       this.__state.cols === grid.cols &&
       this.__state.rows === grid.rows &&
       this.__state.sequence === grid.sequence
-    )
-      return;
-    const faceTexture = await Loader.loadTexture(grid.faceURL);
-    if (!faceTexture) return;
-    if (this.isDisposed()) {
-      faceTexture.dispose();
+    ) {
+      this.reveal.cancel();
       return;
     }
-    const material = this.model.material as MultiMaterial;
-    const faceMaterial = material.subMaterials[1] as StandardMaterial;
-    const previousFace = faceMaterial.diffuseTexture;
-    Card.setFaceGrid(faceTexture, grid);
-    faceMaterial.diffuseTexture = faceTexture;
-    this.__state = { ...this.__state, ...grid };
-    Card.updateWidth(this.model, faceTexture, this.__state);
-    if (previousFace !== (material.subMaterials[2] as StandardMaterial).diffuseTexture) previousFace?.dispose();
+    await this.reveal.load([grid.faceURL], faceTexture => {
+      const material = this.model.material as MultiMaterial;
+      const faceMaterial = material.subMaterials[1] as StandardMaterial;
+      const previousFace = faceMaterial.diffuseTexture;
+      Card.setFaceGrid(faceTexture, grid);
+      faceMaterial.diffuseTexture = faceTexture;
+      this.__state = { ...this.__state, ...grid };
+      Card.updateWidth(this.model, faceTexture, this.__state);
+      if (previousFace !== (material.subMaterials[2] as StandardMaterial).diffuseTexture) previousFace?.dispose();
+    });
   }
 }

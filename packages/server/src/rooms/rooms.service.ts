@@ -229,51 +229,51 @@ export class RoomsService {
     throw new BadRequestException('Failed to load game progress');
   }
 
+  private async writeProgress(
+    roomCode: string,
+    progress: Omit<Prisma.RoomProgressUncheckedCreateInput, 'roomId'>,
+  ): Promise<void> {
+    // Cancel blocked statements in PostgreSQL so a timed-out save cannot commit after a newer checkpoint.
+    await this.prismaService.$transaction(
+      async tx => {
+        await tx.$executeRaw`SET LOCAL lock_timeout = '2s'`;
+        await tx.$executeRaw`SET LOCAL statement_timeout = '10s'`;
+        const room = await tx.room.findUnique({ where: { code: roomCode }, select: { roomId: true } });
+        if (!room) throw new BadRequestException('Room not found');
+        await tx.roomProgress.create({ data: { ...progress, roomId: room.roomId } });
+      },
+      { timeout: 15000 },
+    );
+  }
+
   async saveRoomProgressUpdate(roomCode: string, stateUpdate: SimulationStateUpdate) {
     this.logger.log(`Saving progress update for room with code: ${roomCode}`);
 
-    const room = await this.findRoomByCode(roomCode);
-
-    if (!room) {
-      this.logger.warn(`Room not found with code: ${roomCode}`);
-      throw new BadRequestException('Room not found');
-    }
-
-    await this.prismaService.roomProgress.create({
-      data: {
-        roomId: room.roomId,
-        RoomProgressUpdate: {
-          create: {
-            content: stateUpdate as Prisma.InputJsonObject,
-          },
-        },
-      },
-      include: {
-        RoomProgressUpdate: true,
-      },
+    await this.writeProgress(roomCode, {
+      RoomProgressUpdate: { create: { content: stateUpdate as Prisma.InputJsonObject } },
     });
 
     this.logger.log(`Progress update saved for room with code: ${roomCode}`);
   }
 
+  /** Saves the full state during play. A write that times out is retried by the next autosave. */
+  async saveRoomCheckpoint(roomCode: string, simSave: SimulationStateSave) {
+    await this.writeProgress(roomCode, {
+      RoomProgressSave: { create: { content: simSave as Prisma.InputJsonObject } },
+    });
+    this.logger.log(`Checkpoint saved for room with code: ${roomCode}`);
+  }
+
+  /** Saves the final state. No autosave follows to retry it, so it waits as long as the database needs. */
   async saveRoomState(roomCode: string, simSave: SimulationStateSave) {
     this.logger.log(`Saving state for room with code: ${roomCode}`);
 
     const room = await this.findRoomByCode(roomCode);
-
-    if (!room) {
-      this.logger.warn(`Room not found with code: ${roomCode}`);
-      throw new BadRequestException('Room not found');
-    }
-
+    if (!room) throw new BadRequestException('Room not found');
     await this.prismaService.roomProgress.create({
       data: {
         roomId: room.roomId,
-        RoomProgressSave: {
-          create: {
-            content: simSave as Prisma.InputJsonObject,
-          },
-        },
+        RoomProgressSave: { create: { content: simSave as Prisma.InputJsonObject } },
       },
     });
 
@@ -283,24 +283,7 @@ export class RoomsService {
   async saveRoomGameLoad(roomCode: string, gameId: number, gameVersion: number) {
     this.logger.log(`Saving game load for room with code: ${roomCode}, gameId: ${gameId}, gameVersion: ${gameVersion}`);
 
-    const room = await this.findRoomByCode(roomCode);
-
-    if (!room) {
-      this.logger.warn(`Room not found with code: ${roomCode}`);
-      throw new BadRequestException('Room not found');
-    }
-
-    await this.prismaService.roomProgress.create({
-      data: {
-        roomId: room.roomId,
-        RoomProgressGameLoad: {
-          create: {
-            gameId,
-            gameVersion,
-          },
-        },
-      },
-    });
+    await this.writeProgress(roomCode, { RoomProgressGameLoad: { create: { gameId, gameVersion } } });
 
     this.logger.log(`Game load saved for room with code: ${roomCode}`);
   }

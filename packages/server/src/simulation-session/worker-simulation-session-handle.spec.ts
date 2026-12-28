@@ -22,7 +22,7 @@ describe('WorkerSimulationSessionHandle', () => {
 
     worker.emit(event, event === 'error' ? new Error('worker crashed') : 1);
     worker.emit('exit', 1);
-    handle.dispatch({ kind: 'client-left', code: 'alice' });
+    handle.dispatch({ kind: 'client-left', joinId: 1 });
     handle.dispatch({ kind: 'resume-room' });
     handle.dispatch({ kind: 'finalize-close' });
 
@@ -107,10 +107,10 @@ describe('WorkerSimulationSessionHandle', () => {
     handle.dispatch({ kind: 'client-joined', joinId: 1, client: alice });
     handle.dispatch({
       kind: 'client-message',
-      code: alice.code,
+      joinId: 1,
       actions: [{ type: ClientAction.CURSOR, payload: [1, 2] }],
     });
-    handle.dispatch({ kind: 'client-left', code: alice.code });
+    handle.dispatch({ kind: 'client-left', joinId: 1 });
     handle.dispatch({ kind: 'close-room' });
     handle.dispatch({ kind: 'progress-saved', success: false });
     handle.dispatch({ kind: 'progress-saved', success: true });
@@ -162,7 +162,7 @@ describe('WorkerSimulationSessionHandle', () => {
 
     workerSidePort.postMessage({
       kind: 'send-to',
-      code: alice.code,
+      joinId: 1,
       msgs: [{ type: ClientAction.CLOSE, payload: null }],
     } satisfies SimulationSessionRequest);
     await vi.waitFor(() => expect(requests.length).toBe(1));

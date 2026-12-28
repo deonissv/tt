@@ -95,7 +95,10 @@ describe('Deck', () => {
 
     const first = await deck.pickItem('client', 1);
     await deck.pickItem('client', 1);
-    const third = await deck.pickItem('client', 1);
+    const third = sim.actors.find(
+      actor => actor !== first && actor.__state.type === ActorType.CARD && actor.picked === null,
+    );
+    third?.pick('client', 1);
 
     expect(first?.guid).toBe('repeated');
     expect(third?.guid).not.toBe(first?.guid);

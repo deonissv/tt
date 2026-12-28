@@ -5,7 +5,9 @@ import { OBJFileLoader } from '@babylonjs/loaders/OBJ/objFileLoader';
 import { ActorType } from '@tt/states';
 import { getPhSim } from '../../../test/testUtils';
 import { initHavok } from '../../utils';
+import { returnCards } from '../behaviors/card-deck';
 import { Card } from './card';
+import { Deck } from './deck';
 import { ServerBase } from './serverBase';
 
 describe('card table physics', () => {
@@ -55,6 +57,31 @@ describe('card table physics', () => {
       meshes[0],
     );
   }
+
+  it('keeps the bottom of a large merged deck on the tabletop before the next physics step', async () => {
+    const target = await card('target', 0);
+    target.rotation = Vector3.Zero();
+    target.position.y = 5 - target.model.getBoundingInfo().boundingBox.minimum.y;
+    target.model.computeWorldMatrix(true);
+    const supportY = target.model.getBoundingInfo().boundingBox.minimumWorld.y;
+    expect(supportY).toBeCloseTo(5, 5);
+
+    const cards = Array.from({ length: 100 }, (_, i) => ({ ...target.toState(), guid: `incoming-${i}` }));
+    const model = target.model.clone('stack', null, true, false);
+    model.parent = null;
+    model.scaling.y = cards.length;
+    const source = new Deck(
+      { type: ActorType.DECK, guid: 'stack', name: 'Stack', cards, transformation: { position: [0, 8, 0] } },
+      model,
+    );
+
+    const merged = returnCards(source);
+
+    expect(merged?.size).toBe(cards.length + 1);
+    merged!.model.computeWorldMatrix(true);
+    // Measure placement directly, before collision resolution can mask a buried stack.
+    expect(merged!.model.getBoundingInfo().boundingBox.minimumWorld.y).toBeCloseTo(supportY, 4);
+  });
 
   it('does not let gravity pull a picked card into the table before its first lift', async () => {
     const actor = await card('card', 0);

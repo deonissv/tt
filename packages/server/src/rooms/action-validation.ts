@@ -1,18 +1,14 @@
 import { Logger } from '@nestjs/common';
 import type { ClientActionMsg } from '@tt/actions';
 import { ClientAction } from '@tt/actions';
-import type { Tuple } from '@tt/utils';
+import { isGuid, type Tuple } from '@tt/utils';
 
 const MAX_ACTIONS_PER_FRAME = 100;
-const MAX_GUID_LENGTH = 64;
 const MAX_MOVE_DELTA = 25;
 const MAX_PICK_HEIGHT = 10;
 const MAX_ROTATION_STEP = Math.PI * 2;
 
 const staticLogger = new Logger('ActionValidation');
-
-const isGuid = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0 && value.length <= MAX_GUID_LENGTH;
 
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
@@ -115,7 +111,16 @@ export function parseClientActions(messages: unknown): ClientActionMsg[] {
         const guidType = GUID_PAYLOAD_ACTIONS.find(action => action === type);
         if (guidType !== undefined) {
           const valid = guidPayload(payload);
-          if (valid) msg = { type: guidType, payload: valid };
+          if (valid) {
+            const { dragId, cancel } = raw as Record<string, unknown>;
+            if ((guidType === ClientAction.PICK_ACTOR || guidType === ClientAction.PICK_ITEM) && isGuid(dragId)) {
+              msg = { type: guidType, payload: valid, dragId };
+            } else if (guidType === ClientAction.RELEASE_ACTOR && cancel === true) {
+              msg = { type: guidType, payload: valid, cancel };
+            } else {
+              msg = { type: guidType, payload: valid };
+            }
+          }
         }
         break;
       }

@@ -1,8 +1,33 @@
 import { NotFoundException, StreamableFile } from '@nestjs/common';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import path from 'node:path';
 import { ProxyService } from './proxy.service';
 
 describe('ProxyService HTTP failures', () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it('keeps one complete asset when card texture retries repeat or overlap', async () => {
+    const service = new ProxyService();
+    const folder = await mkdtemp(path.join(__dirname, 'retry-'));
+    const room = path.basename(folder);
+    const url = 'https://example.com/card.png';
+    const filename = encodeURIComponent(url);
+    const fetcher = vi.fn(() => Promise.resolve(new Response('invalid image')));
+    vi.stubGlobal('fetch', fetcher);
+
+    try {
+      await service.proxy(room, url);
+      await Promise.all([service.proxy(room, url), service.proxy(room, url)]);
+      expect(await readFile(path.join(folder, filename), 'utf8')).toBe('invalid image');
+
+      fetcher.mockResolvedValueOnce(new Response('new'));
+      await service.proxy(room, url);
+      expect(await readFile(path.join(folder, filename), 'utf8')).toBe('new');
+      expect(await readdir(folder)).toEqual([filename]);
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
 
   it('does not persist an upstream error and retries the next request', async () => {
     const service = new ProxyService();

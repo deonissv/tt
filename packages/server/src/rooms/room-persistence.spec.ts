@@ -145,7 +145,7 @@ describe('room persistence across session lifetimes', () => {
     });
     const room = factory.create(service, table);
     await room.init(structuredClone(durable));
-    expect(load).toHaveBeenCalledWith(actor);
+    expect(load).toHaveBeenCalledWith(actor, actor.guid);
 
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
     expect(room.isClosing).toBe(true);

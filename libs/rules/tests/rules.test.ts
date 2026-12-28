@@ -57,6 +57,16 @@ describe('@tt/rules', () => {
     expect(can(actor(), Capability.Rollable)).toBe(false);
   });
 
+  it('only allows unlocked cards and decks to merge', () => {
+    const cards = deck(2);
+    expect(can(cards, Capability.DeckMerge)).toBe(true);
+    expect(can(cards.cards[0], Capability.DeckMerge)).toBe(true);
+    expect(can({ ...cards, locked: true }, Capability.DeckMerge)).toBe(false);
+    expect(can({ ...cards.cards[0], locked: true }, Capability.DeckMerge)).toBe(false);
+    expect(can(bag(2), Capability.DeckMerge)).toBe(false);
+    expect(can(stack(2), Capability.DeckMerge)).toBe(false);
+  });
+
   it('applies locked and container-size exceptions without runtime objects', () => {
     expect(can(actor(), Capability.Pickable, { code: 'player' })).toBe(true);
     expect(can(actor(true), Capability.Pickable, { code: 'player' })).toBe(false);
@@ -93,6 +103,47 @@ describe('@tt/rules', () => {
     expect(can({ ...bag(2), locked: true }, Capability.Shuffleable)).toBe(false);
     expect(can({ ...deck(2), locked: true }, Capability.Pickable)).toBe(false);
     expect(can({ ...deck(2), locked: true }, Capability.Flippable)).toBe(false);
+  });
+
+  it('gives card faces to cards and decks, even while they are locked', () => {
+    const cards = deck(2);
+    expect(can(cards, Capability.CardFaces)).toBe(true);
+    expect(can(deck(0), Capability.CardFaces)).toBe(true);
+    expect(can(cards.cards[0], Capability.CardFaces)).toBe(true);
+    expect(can({ ...cards, locked: true }, Capability.CardFaces)).toBe(true);
+    expect(can({ ...cards.cards[0], locked: true }, Capability.CardFaces)).toBe(true);
+    expect(can(actor(), Capability.CardFaces)).toBe(false);
+    expect(can(bag(2), Capability.CardFaces)).toBe(false);
+    expect(can(stack(2), Capability.CardFaces)).toBe(false);
+  });
+
+  it('shows a face only to its holder for single cards, even while they are locked', () => {
+    const [card] = deck(2).cards;
+    expect(can(card, Capability.HeldReveal)).toBe(true);
+    expect(can({ ...card, locked: true }, Capability.HeldReveal)).toBe(true);
+    expect(can(deck(2), Capability.HeldReveal)).toBe(false);
+    expect(can(bag(2), Capability.HeldReveal)).toBe(false);
+    expect(can(stack(2), Capability.HeldReveal)).toBe(false);
+    expect(can(actor(), Capability.HeldReveal)).toBe(false);
+  });
+
+  it('hands the hold over only from decks, even while they are locked', () => {
+    expect(can(deck(2), Capability.HoldHandoff)).toBe(true);
+    expect(can(deck(0), Capability.HoldHandoff)).toBe(true);
+    expect(can({ ...deck(2), locked: true }, Capability.HoldHandoff)).toBe(true);
+    expect(can(deck(2).cards[0], Capability.HoldHandoff)).toBe(false);
+    expect(can(bag(2), Capability.HoldHandoff)).toBe(false);
+    expect(can(stack(2), Capability.HoldHandoff)).toBe(false);
+    expect(can(actor(), Capability.HoldHandoff)).toBe(false);
+  });
+
+  it('gives mixed contents only to bags, even while they are locked', () => {
+    expect(can(bag(2), Capability.MixedContents)).toBe(true);
+    expect(can(bag(0), Capability.MixedContents)).toBe(true);
+    expect(can({ ...bag(2), locked: true }, Capability.MixedContents)).toBe(true);
+    expect(can(deck(2), Capability.MixedContents)).toBe(false);
+    expect(can(stack(2), Capability.MixedContents)).toBe(false);
+    expect(can(actor(), Capability.MixedContents)).toBe(false);
   });
 
   it('selects die values with a pure numeric comparison', () => {

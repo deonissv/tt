@@ -34,6 +34,7 @@ export class CameraKeyboardMoveInput implements ICameraInput<ArcRotateCamera> {
   }
 
   attachControl(noPreventDefault?: boolean): void {
+    if (this._observer) return;
     this._scene = this.camera!.getScene();
 
     this._observer = this._scene.onKeyboardObservable.add(kbInfo => {
@@ -63,7 +64,9 @@ export class CameraKeyboardMoveInput implements ICameraInput<ArcRotateCamera> {
   }
 
   detachControl(): void {
-    throw new Error('Not implemented: detachControl');
+    if (this._observer) this._scene.onKeyboardObservable.remove(this._observer);
+    this._observer = null;
+    this._keys.clear();
   }
 
   public checkInputs(): void {
