@@ -32,10 +32,18 @@ export interface DropActorPld {
 
 export interface SpawnPickedActorPld {
   clientId: string;
+  /** Per-client gesture that owns this handoff. */
+  dragId?: string;
+  /** The original deck when this spawn continues an existing hold. */
+  heldFromGuid?: string;
+  /** Identifies the bag that supplied a picked item. */
+  fromBagGuid?: string;
   state: UnknownActorState;
 }
 
 export interface RerenderDeckPld {
+  /** Used by the server to redact the grid before delivery. */
+  faceDown?: boolean;
   guid: string;
   grid: CardGrid;
   size: number;

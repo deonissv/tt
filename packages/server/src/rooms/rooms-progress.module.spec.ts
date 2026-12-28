@@ -31,6 +31,48 @@ describe('RoomsService', () => {
   });
 
   describe('RoomProgressUpdate', () => {
+    it('rolls back a blocked autosave and allows the next write', async () => {
+      await prismaService.user.create({ data: authMockAdmin });
+      const code = '4dbab385-0a62-442c-a4b2-c22e8ae35cb7';
+      await prismaService.room.create({ data: { code, authorId: 0, type: 1 } });
+
+      await prismaService.$transaction(
+        async lock => {
+          await lock.$executeRaw`LOCK TABLE "RoomProgressUpdate" IN ACCESS EXCLUSIVE MODE`;
+          await expect(roomsService.saveRoomProgressUpdate(code, { actorStates: [] })).rejects.toThrow(/lock timeout/i);
+        },
+        { timeout: 8000 },
+      );
+
+      expect(await prismaService.roomProgress.count()).toBe(0);
+      await roomsService.saveRoomProgressUpdate(code, { actorStates: [] });
+      expect(await prismaService.roomProgressUpdate.count()).toBe(1);
+    }, 15000);
+
+    it('keeps the final checkpoint pending across transient lock contention', async () => {
+      await prismaService.user.create({ data: authMockAdmin });
+      const code = '4dbab385-0a62-442c-a4b2-c22e8ae35cb7';
+      const room = await prismaService.room.create({ data: { code, authorId: 0, type: 1 } });
+      roomRegistry.set({ room, isClosing: true } as SimulationRoom);
+      try {
+        let save!: Promise<void>;
+        await prismaService.$transaction(
+          async lock => {
+            await lock.$executeRaw`LOCK TABLE "RoomProgressSave" IN ACCESS EXCLUSIVE MODE`;
+            save = roomsService.saveRoomState(code, { actorStates: [] });
+            // Observe early rejection without leaving an unhandled promise while the lock is held.
+            void save.catch(() => undefined);
+            await lock.$executeRaw`SELECT pg_sleep(3)`;
+          },
+          { timeout: 8000 },
+        );
+        await save;
+        expect(await prismaService.roomProgressSave.count()).toBe(1);
+      } finally {
+        roomRegistry.delete(code);
+      }
+    }, 15000);
+
     it('it should be created', async () => {
       const simState: SimulationStateSave = {
         actorStates: [

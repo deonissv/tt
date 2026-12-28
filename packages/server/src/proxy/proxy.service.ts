@@ -1,4 +1,5 @@
 import { Injectable, Logger, NotFoundException, StreamableFile } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -8,23 +9,20 @@ const PROXY_FOLDER = path.resolve(__dirname, '..', 'proxy');
 export class ProxyService {
   static logger = new Logger('ProxyService');
 
-  ensureFolderExists = async (path: string) => {
-    try {
-      await fs.access(path);
-      return true;
-    } catch {
-      await fs.mkdir(path);
-      return true;
-    }
-  };
-
   writeToFile = async (roomCode: string, url: string, buffer: Uint8Array) => {
     const filename = encodeURIComponent(url);
     ProxyService.logger.log(`Transformed URL: ${filename}`);
 
     const fileFolder = path.resolve(PROXY_FOLDER, roomCode);
-    await this.ensureFolderExists(fileFolder);
-    await fs.appendFile(path.resolve(fileFolder, filename), buffer);
+    await fs.mkdir(fileFolder, { recursive: true });
+    // Concurrent texture retries must publish whole responses, even when their lengths differ.
+    const temporary = path.join(fileFolder, randomUUID());
+    try {
+      await fs.writeFile(temporary, buffer);
+      await fs.rename(temporary, path.join(fileFolder, filename));
+    } finally {
+      await fs.rm(temporary, { force: true });
+    }
 
     ProxyService.logger.log(`Successfully saved file: ${filename}`);
   };

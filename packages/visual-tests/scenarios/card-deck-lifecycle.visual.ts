@@ -2,8 +2,7 @@ import { ActorType, type DeckState } from '@tt/states';
 import { ClientAction } from '@tt/actions';
 import coordinates from '../fixtures/targeting/coordinates.json';
 import { captureRoom } from '../support/api';
-import { getActor, waitForActorStable, waitForRoomStable } from '../support/physics';
-import { positionChanged } from '../support/transforms';
+import { waitForRoomStable } from '../support/physics';
 import { waitForClientReady, waitForRenderedFrames } from '../support/rendering';
 import { expect, test, expectClientAction, expectMatchingCanvases } from '../test';
 
@@ -70,7 +69,7 @@ test.describe(() => {
     room,
   }, testInfo) => {
     const before = (await captureRoom(room)).state.actorStates! as DeckState[];
-    const target = coordinates.profiles.default.fb31d5;
+    const target = coordinates.destinations['group-decks'];
     const source = coordinates.profiles.default['8ac7c6'];
     await page.locator('canvas').focus();
     await page.mouse.move(source[0], source[1]);
@@ -80,31 +79,6 @@ test.describe(() => {
       ClientAction.MOVE_ACTOR,
       () => page.mouse.move(target[0], target[1], { steps: 30 }),
       '8ac7c6',
-    );
-    // Dragging preserves the grab offset. Measure how screen movements change
-    // the held deck's world position, then align its center with the destination.
-    const beforeSource = before.find(actor => actor.guid === '8ac7c6')!;
-    const held = getActor((await waitForActorStable(room, '8ac7c6', positionChanged, beforeSource)).state, '8ac7c6');
-    await page.mouse.move(target[0] + 10, target[1]);
-    const movedX = getActor((await waitForActorStable(room, '8ac7c6', positionChanged, held)).state, '8ac7c6');
-    await page.mouse.move(target[0] + 10, target[1] + 10);
-    const movedY = getActor((await waitForActorStable(room, '8ac7c6', positionChanged, movedX)).state, '8ac7c6');
-    const initialPosition = held.transformation!.position!;
-    const xPosition = movedX.transformation!.position!;
-    const currentPosition = movedY.transformation!.position!;
-    const destination = before.find(actor => actor.guid === 'fb31d5')!.transformation!.position!;
-    const ax = (xPosition[0] - initialPosition[0]) / 10;
-    const az = (xPosition[2] - initialPosition[2]) / 10;
-    const bx = (currentPosition[0] - xPosition[0]) / 10;
-    const bz = (currentPosition[2] - xPosition[2]) / 10;
-    const determinant = ax * bz - az * bx;
-    expect(Math.abs(determinant)).toBeGreaterThan(0.0001);
-    const dx = destination[0] - currentPosition[0];
-    const dz = destination[2] - currentPosition[2];
-    await page.mouse.move(
-      target[0] + 10 + (dx * bz - dz * bx) / determinant,
-      target[1] + 10 + (ax * dz - az * dx) / determinant,
-      { steps: 10 },
     );
     await expect
       .poll(async () => {

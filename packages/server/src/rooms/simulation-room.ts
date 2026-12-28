@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { WebSocket, WebSocketServer } from 'ws';
 
-import type { Simulation } from '../simulation/simulation';
+import { Simulation } from '../simulation/simulation';
 import type { SimulationFactory } from '../simulation/simulation.factory';
 
 import { Logger } from '@nestjs/common';
+import { cardIsFaceDown, redactCardFace } from './card-visibility';
 import { Client } from './client';
 import type { RoomsService } from './rooms.service';
 
@@ -11,7 +13,8 @@ import type { Room } from '@prisma/client';
 import type { ClientActionMsg, CursorsPld, DownloadProgressPld, MSG, ServerActionMsg } from '@tt/actions';
 import { ClientAction, ServerAction } from '@tt/actions';
 import { Channel } from '@tt/channel';
-import type { SimulationState, SimulationStateSave } from '@tt/states';
+import { can, Capability } from '@tt/rules';
+import { ActorType, type SimulationState, type SimulationStateSave, type UnknownActorState } from '@tt/states';
 import { hasProperty, isObject } from '@tt/utils';
 import type { ValidatedUser } from '../auth/validated-user';
 import type { ActionHandler } from '../simulation/action-handler';
@@ -21,6 +24,13 @@ import type { AssetUrlService } from './asset-url.service';
 
 const ACTION_DRAIN_TIMEOUT = 30 * 1000;
 const EMPTY_ROOM_PERSIST_DELAY = 5 * 60 * 1000; // 5 minutes
+
+function cardComposition(state: SimulationStateSave) {
+  return (state.actorStates ?? [])
+    .filter(actor => can(actor, Capability.CardFaces))
+    .sort((a, b) => a.guid.localeCompare(b.guid))
+    .map(actor => (actor.type === ActorType.DECK ? [actor.guid, actor.cards] : [actor.guid, actor.faceAspectRatio]));
+}
 
 export class SimulationRoom {
   room: Room;
@@ -40,6 +50,12 @@ export class SimulationRoom {
   closeTimeout: NodeJS.Timeout | undefined;
 
   private closing = false;
+  private readonly deferredReleases = new Map<Client, Map<string, ClientActionMsg>>();
+  private saving = false;
+  private readonly revealedHolds = new WeakMap<object, symbol>();
+  private normalizedLoad?: SimulationStateSave;
+  private savedActors = new WeakSet<Simulation['actors'][number]>();
+  private readonly failedActors: UnknownActorState[] = [];
   private readonly pendingActions = new Set<Promise<void>>();
 
   get isClosing(): boolean {
@@ -94,15 +110,18 @@ export class SimulationRoom {
       _actorState => {
         this.downloadProgress.succeeded++;
       },
-      _actorState => {
+      actorState => {
+        this.failedActors.push(actorState);
         this.downloadProgress.failed++;
       },
     );
     SimulationRoom.logger.log(`Room ${this.room.roomId} starting`);
+    for (const actor of this.failedActors) this.simulation.scene.reserveGUID(actor.guid);
     this.simulation.start();
     SimulationRoom.logger.log(`Room ${this.room.roomId} started.`);
 
     this.actionBuilder.sim = this.simulation;
+    this.simSave = simSave;
 
     this.onSimulationInit(this.room, gameId, gameVersion);
 
@@ -123,10 +142,21 @@ export class SimulationRoom {
     }
 
     SimulationRoom.logger.log(`Sending state room ${this.room.roomId}.`);
+    const snapshot = this.simulation.toState();
+    this.simSave ??= snapshot;
+    // Keep an atomic pre-draw snapshot if loading changed the saved composition.
+    const normalized = this.checkpoint(snapshot);
+    const savedGuids = (this.simSave.actorStates ?? []).map(actor => actor.guid);
+    const remapped = new Set(savedGuids).size !== savedGuids.length;
+    if (remapped || !isDeepStrictEqual(cardComposition(this.simSave), cardComposition(normalized))) {
+      this.normalizedLoad = normalized;
+    }
+    this.savedActors = new WeakSet(this.simulation.actors);
+    this.actionBuilder.resetBaseline(snapshot);
     this.broadcast([
       {
         type: ServerAction.STATE,
-        payload: this.getSimulationState(),
+        payload: this.getSimulationState(snapshot),
       },
     ]);
 
@@ -136,12 +166,12 @@ export class SimulationRoom {
     SimulationRoom.logger.log(`Simulation ${this.room.roomId} initialized.`);
   }
 
-  getSimulationState(): SimulationState {
-    const simSave = this.simulation.toState();
+  getSimulationState(simSave = this.simulation.toState()): SimulationState {
     const patchedState = this.assetUrlService.patchStateURLs(simSave, this.room.code);
 
     return {
       ...patchedState,
+      actorStates: patchedState.actorStates?.map(actor => redactCardFace(actor)),
       downloadProgress: this.downloadProgress,
     } satisfies SimulationState;
   }
@@ -164,17 +194,15 @@ export class SimulationRoom {
       const client = new Client(ws.user as ValidatedUser);
       if (this.closeTimeout) clearTimeout(this.closeTimeout);
 
+      if (this.simulation) {
+        const snapshot = this.simulation.toState();
+        if (this.clients.size === 0) this.actionBuilder.resetBaseline(snapshot);
+        else this.broadcastUpdates(snapshot);
+
+        SimulationRoom.logger.log(`Sending room ${this.room.roomId} state.`);
+        Channel.send(ws, [{ type: ServerAction.STATE, payload: this.getSimulationState(snapshot) }]);
+      }
       this.clients.set(ws, client);
-
-      SimulationRoom.logger.log(`Sending room ${this.room.roomId} state.`);
-      if (this.simulation)
-        Channel.send(ws, [
-          {
-            type: ServerAction.STATE,
-            payload: this.getSimulationState(),
-          },
-        ]);
-
       ws.onmessage = event => this.onMessage(event, client.userId == this.room.authorId);
       ws.onclose = event => this.onClose(event);
     });
@@ -186,7 +214,7 @@ export class SimulationRoom {
    * @param event - The WebSocket message event.
    */
   private onMessage(event: WebSocket.MessageEvent, canClose: boolean) {
-    if (this.closing) return;
+    if (!this.simulation || this.simulation.scene.isDisposed) return;
     SimulationRoom.logger.debug(`Received message: ${JSON.stringify(event.data)}`);
     let actions: ClientActionMsg[];
     try {
@@ -196,23 +224,33 @@ export class SimulationRoom {
       return;
     }
 
-    const cursorAction = actions.find(action => action.type === ClientAction.CURSOR);
-    const cursorClient = this.clients.get(event.target)?.code;
-    if (cursorAction && cursorClient) {
-      this.cursors.set(cursorClient, cursorAction.payload);
-    }
-
-    if (canClose) {
-      const closeAction = actions.find(action => action.type === ClientAction.CLOSE);
-      if (closeAction) {
+    const client = this.clients.get(event.target);
+    if (!client) return;
+    if (this.closing || (canClose && actions.some(action => action.type === ClientAction.CLOSE))) {
+      // A client will not repeat pointer-up if the room fails to close.
+      for (const action of actions) {
+        if (action.type !== ClientAction.RELEASE_ACTOR) continue;
+        const guid = action.payload;
+        if (!this.simulation.actors.some(actor => actor.guid === guid || actor.heldFromGuid === guid)) continue;
+        const releases = this.deferredReleases.get(client) ?? new Map<string, ClientActionMsg>();
+        // Movement is frozen during shutdown. Never merge at a stale drop position.
+        releases.set(guid, { ...action, cancel: true });
+        this.deferredReleases.set(client, releases);
+      }
+      if (!this.closing) {
         this.closeRoom().catch(e => {
           SimulationRoom.logger.error(`Failure to close room ${this.room.roomId}: ${e}`);
         });
-        return;
       }
+      return;
     }
 
-    const pending = this.actionsHandler.handleActions(actions, this.simulation.actors, this.clients.get(event.target)!);
+    const cursorAction = actions.find(action => action.type === ClientAction.CURSOR);
+    if (cursorAction && client.code) this.cursors.set(client.code, cursorAction.payload);
+    this.trackPending(this.actionsHandler.handleActions(actions, this.simulation.actors, client));
+  }
+
+  private trackPending(pending: Promise<void>) {
     this.pendingActions.add(pending);
     void pending.then(
       () => this.pendingActions.delete(pending),
@@ -234,6 +272,7 @@ export class SimulationRoom {
     SimulationRoom.logger.log(`Client disconnecting from room ${this.room.roomId}`);
     const disconnectingClient = this.clients.get(event.target);
     if (disconnectingClient) {
+      this.deferredReleases.delete(disconnectingClient);
       this.cursors.delete(disconnectingClient.code);
       // A held actor must fall back to the table instead of staying suspended.
       if (this.simulation) this.actionsHandler.releaseHeld(disconnectingClient, this.simulation.actors);
@@ -285,13 +324,19 @@ export class SimulationRoom {
     try {
       // Finish draws before saving so late asset loads cannot outlive this scene.
       await this.drainActions();
-      await this.roomsService.saveRoomState(this.room.code);
+      if (this.failedActors.length) await this.roomsService.saveRoomState(this.room.code, this.checkpoint());
+      else await this.roomsService.saveRoomState(this.room.code);
     } catch (error) {
       this.closing = false;
+      for (const [client, releases] of this.deferredReleases) {
+        this.trackPending(this.actionsHandler.handleActions([...releases.values()], this.simulation.actors, client));
+      }
+      this.deferredReleases.clear();
       this.scheduleClose();
       throw error;
     }
 
+    this.deferredReleases.clear();
     if (this.tickInterval) clearInterval(this.tickInterval);
     if (this.savingInterval) clearInterval(this.savingInterval);
     if (this.closeTimeout) clearTimeout(this.closeTimeout);
@@ -310,22 +355,65 @@ export class SimulationRoom {
       return;
     }
 
+    this.broadcastUpdates(this.simulation.toState());
+  }
+
+  private broadcastUpdates(snapshot: SimulationStateSave) {
     const cursors = Array.from(this.cursors.entries()).reduce((acc, [key, val]) => {
       acc[key] = val;
       return acc;
     }, {});
 
     const cursorsAction = this.actionBuilder.getCursorsAction(cursors);
-    const simActions = this.patchActionAssetURLs(this.actionBuilder.getSimActions(this.simulation.toState()));
+    const simActions = this.patchActionAssetURLs(this.actionBuilder.getSimActions(snapshot));
+
+    // A pick of an existing card has no spawn or orientation delta.
+    const privateReveals = new Map<symbol, ServerActionMsg[]>();
+    const holders = new Map<string, symbol>();
+    for (const actor of this.simulation.actors) {
+      const owner = actor.holdOwner;
+      if (!owner) continue;
+      holders.set(actor.guid, owner);
+      if (actor.__state.type !== ActorType.CARD || this.revealedHolds.get(actor) === owner) continue;
+      this.revealedHolds.set(actor, owner);
+      const card = snapshot.actorStates?.find(state => state.guid === actor.guid);
+      if (card?.type !== ActorType.CARD || !cardIsFaceDown(card)) continue;
+      if (
+        simActions.some(
+          action => action.type === ServerAction.SPAWN_PICKED_ACTOR && action.payload.state.guid === card.guid,
+        )
+      )
+        continue;
+      const reveals = privateReveals.get(owner) ?? [];
+      reveals.push(this.actionBuilder.cardReveal(card));
+      privateReveals.set(owner, reveals);
+    }
 
     this.clients.forEach((client, ws) => {
-      const actions = client.prepareMessage(cursorsAction, simActions);
+      const actions = client.prepareMessage(cursorsAction, simActions, holders);
+      const reveals = privateReveals.get(client.connectionId);
+      if (reveals) actions.push(...this.patchActionAssetURLs(reveals));
 
       if (actions.length > 0) {
         SimulationRoom.logger.verbose(`Sending actions to [${client.code}]: ${JSON.stringify(actions)}`);
         Channel.send(ws, actions);
       }
     });
+  }
+
+  private checkpoint(snapshot = this.simulation.toState()): SimulationStateSave {
+    if (!this.failedActors.length) return snapshot;
+    // Keep unavailable assets recoverable without exposing them as live actors.
+    return { ...snapshot, actorStates: [...(snapshot.actorStates ?? []), ...this.failedActors] };
+  }
+
+  private trackWrite(write: Promise<void>): void {
+    this.saving = true;
+    this.trackPending(
+      write.finally(() => {
+        this.saving = false;
+      }),
+    );
   }
 
   /**
@@ -336,20 +424,62 @@ export class SimulationRoom {
   private initSaving(gameId?: number, gameVersion?: number): NodeJS.Timeout {
     SimulationRoom.logger.log('Saving interval started');
     if (gameId && gameVersion) {
-      this.roomsService.saveRoomGameLoad(this.room.code, gameId, gameVersion).catch(e => {
-        SimulationRoom.logger.error(`Failed to save game load for room ${this.room.roomId}: ${e}`);
-      });
+      // Resume selects the most recent load or checkpoint by database order.
+      this.trackWrite(
+        this.roomsService.saveRoomGameLoad(this.room.code, gameId, gameVersion).catch(e => {
+          SimulationRoom.logger.error(`Failed to save game load for room ${this.room.roomId}: ${e}`);
+        }),
+      );
     }
-    return setInterval(async () => {
-      if (this.closing) return;
-      const simSave = this.simulation.toState();
-      const simUpdate = this.simulation.toStateUpdate(this.simSave);
-      if (simUpdate.actorStates?.length && simUpdate.actorStates.length > 0) {
-        SimulationRoom.logger.log(`Saving room ${this.room.roomId} update ${JSON.stringify(simUpdate)}`);
-        await this.roomsService.saveRoomProgressUpdate(this.room.code, simUpdate);
-      }
-      this.simSave = simSave;
+    return setInterval(() => {
+      if (this.closing || this.saving) return;
+      // Shutdown must wait for this write, but can still make its own final save if it fails.
+      this.trackWrite(
+        this.saveProgress().catch(error => {
+          SimulationRoom.logger.error(error);
+        }),
+      );
     }, this.room.savingDelay);
+  }
+
+  private async saveProgress() {
+    if (this.pendingActions.size > 0) {
+      // A draw reserves its card before loading. Persist only transforms of
+      // known actors until the full composition is safe to checkpoint.
+      if (!this.simSave) return;
+      const update = this.simulation.toStateUpdate(this.normalizedLoad ?? this.simSave);
+      // A replacement may already have reclaimed a saved actor's GUID.
+      const survivors = new Set(
+        this.simulation.actors.filter(actor => this.savedActors.has(actor)).map(actor => actor.guid),
+      );
+      update.actorStates = update.actorStates?.filter(actor => survivors.has(actor.guid));
+      if (this.normalizedLoad) {
+        const checkpoint = Simulation.mergeStateDelta(this.normalizedLoad, update);
+        await this.roomsService.saveRoomState(this.room.code, checkpoint);
+        this.simSave = checkpoint;
+        this.normalizedLoad = undefined;
+      } else if (update.actorStates?.length) {
+        await this.roomsService.saveRoomProgressUpdate(this.room.code, update);
+        this.simSave = Simulation.mergeStateDelta(this.simSave, update);
+      }
+      return;
+    }
+    const snapshot = this.checkpoint();
+    const actors = this.simulation.actors;
+    const identities = new WeakSet(actors);
+    const newCard = actors.some(actor => actor.__state.type === ActorType.CARD && !this.savedActors.has(actor));
+    if (
+      this.normalizedLoad ||
+      (this.simSave && (newCard || !isDeepStrictEqual(cardComposition(this.simSave), cardComposition(snapshot))))
+    ) {
+      await this.roomsService.saveRoomState(this.room.code, snapshot);
+    } else {
+      const update = this.simulation.toStateUpdate(this.simSave);
+      if (update.actorStates?.length) await this.roomsService.saveRoomProgressUpdate(this.room.code, update);
+    }
+    this.simSave = snapshot;
+    this.savedActors = identities;
+    this.normalizedLoad = undefined;
   }
 
   /**

@@ -62,6 +62,16 @@ describe('TileStack', () => {
     await expect(TileStack.fromState(tileStackState())).resolves.toBeNull();
   });
 
+  it('identifies a tile draw so a delayed spawn cannot take over a newer deck drag', async () => {
+    getPhSim();
+    const stack = new TileStack(tileStackState(), CreateBox('stack', {}));
+    vi.spyOn(ServerActorBuilder, 'build').mockImplementation(actorState =>
+      Promise.resolve(new Tile(actorState as TileState, CreateBox('tile', {}))),
+    );
+    const draw = stack.pickItem('player', 1, 'tab/1');
+    expect((await draw)?.dragId).toBe('tab/1');
+  });
+
   it('draws one tile and updates the model and collider heights', async () => {
     const sim = getPhSim();
     const state = tileStackState();

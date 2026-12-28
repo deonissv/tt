@@ -1,4 +1,16 @@
-export { hasOwnProperty, hasProperty, isArray, isNumber, isObject, isString, isTuple, isUnknownObject } from './guards';
+export {
+  hasOwnProperty,
+  hasProperty,
+  isArray,
+  isGuid,
+  isPositiveFinite,
+  isReusableGuid,
+  isNumber,
+  isObject,
+  isString,
+  isTuple,
+  isUnknownObject,
+} from './guards';
 export {
   PRECISION_EPSILON,
   UUIDv4,

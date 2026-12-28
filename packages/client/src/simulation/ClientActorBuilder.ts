@@ -1,3 +1,4 @@
+import type { Scene } from '@babylonjs/core/scene';
 import type {
   ActorState,
   BagState,
@@ -48,16 +49,16 @@ import {
 import { ActorBuilder } from '@tt/simulation';
 
 export class ClientActorBuilderFactory extends ActorBuilder {
-  async build(actorState: UnknownActorState): Promise<ClientBase | null> {
+  async build(actorState: UnknownActorState, scene?: Scene): Promise<ClientBase | null> {
     switch (actorState.type) {
       case ActorType.ACTOR:
         return await this.buildActor(actorState);
       case ActorType.BAG:
         return await this.buildBag(actorState);
       case ActorType.CARD:
-        return await this.buildCard(actorState);
+        return await this.buildCard(actorState, scene);
       case ActorType.DECK:
-        return await this.buildDeck(actorState);
+        return await this.buildDeck(actorState, scene);
       case ActorType.DIE4:
         return await this.buildDie4(actorState);
       case ActorType.DIE6:
@@ -112,12 +113,12 @@ export class ClientActorBuilderFactory extends ActorBuilder {
     return await Bag.fromState(actorState);
   }
 
-  async buildCard(actorState: CardState): Promise<Card | null> {
-    return await Card.fromState(actorState);
+  async buildCard(actorState: CardState, scene?: Scene): Promise<Card | null> {
+    return await Card.fromState(actorState, scene);
   }
 
-  async buildDeck(actorState: DeckState): Promise<Deck | null> {
-    return await Deck.fromState(actorState);
+  async buildDeck(actorState: DeckState, scene?: Scene): Promise<Deck | null> {
+    return await Deck.fromState(actorState, scene);
   }
 
   async buildDie4(actorState: Die4State): Promise<Die4 | null> {

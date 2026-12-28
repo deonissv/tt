@@ -5,15 +5,18 @@ import { Test } from '@nestjs/testing';
 import type { Room } from '@prisma/client';
 import { ClientAction, ServerAction, type ServerActionMsg } from '@tt/actions';
 import { Channel } from '@tt/channel';
-import type { ActorState, SimulationStateSave } from '@tt/states';
+import { Loader } from '@tt/loader';
+import type { ActorState, BagState, DeckState, SimulationStateSave, UnknownActorState } from '@tt/states';
 import { ActorType } from '@tt/states';
 import { getPhSim } from '../../test/testUtils';
 import type { ValidatedUser } from '../auth/validated-user';
 import { ActionHandler } from '../simulation/action-handler';
-import { ServerBase } from '../simulation/actors';
+import { Card, ServerBase } from '../simulation/actors';
+import { Simulation } from '../simulation/simulation';
 import { SimulationFactory } from '../simulation/simulation.factory';
 import { initHavok } from '../utils';
 import { AssetUrlService } from './asset-url.service';
+import { Client } from './client';
 import { InMemoryRoomRegistry, RoomRegistry } from './room-registry';
 import { RoomsService } from './rooms.service';
 import type { SimulationRoom } from './simulation-room';
@@ -331,6 +334,35 @@ describe('SimulationRoom', () => {
       });
     }
 
+    it('ignores shutdown and release frames until the simulation exists', async () => {
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const initializing = room.init();
+      const socket = connect(user);
+      try {
+        socket.onmessage?.({
+          target: socket,
+          data: JSON.stringify([
+            { type: ClientAction.CLOSE, payload: null },
+            { type: ClientAction.RELEASE_ACTOR, payload: 'card' },
+          ]),
+        });
+        sendClose(socket);
+        sendClose(socket);
+        await initializing;
+        expect(room.isClosing).toBe(false);
+        expect(saveRoomState).not.toHaveBeenCalled();
+        sendClose(socket);
+        await vi.waitFor(() => expect(sim.scene.isDisposed).toBe(true));
+      } finally {
+        await initializing;
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        if (!sim.scene.isDisposed) sim.dispose();
+      }
+    });
+
     it('stops the render loop and disposes the simulation', async () => {
       const sim = getPhSim();
       room.simulation = sim;
@@ -499,6 +531,703 @@ describe('SimulationRoom', () => {
     });
   });
 
+  describe('hidden deck faces', () => {
+    const hidden = { faceURL: 'back.png', cols: 1, rows: 1, sequence: 0 };
+    let deck: DeckState;
+    let bag: BagState;
+
+    beforeEach(() => {
+      const cards = ['a', 'b'].map(guid => ({
+        type: ActorType.CARD as const,
+        guid,
+        name: guid,
+        faceURL: 'private.png',
+        backURL: 'back.png',
+        cols: 2,
+        rows: 2,
+        sequence: 3,
+      }));
+      deck = { type: ActorType.DECK, guid: 'deck', name: 'Deck', cards, transformation: { rotation: [Math.PI, 0, 0] } };
+      bag = { type: ActorType.BAG, guid: 'bag', name: 'Bag', containedObjects: [deck] };
+    });
+
+    it('isolates a malformed nested deck without exposing faces or losing the saved bag', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Loader, 'loadMesh').mockImplementation(() => Promise.resolve(CreateBox('model')));
+      vi.spyOn(Loader, 'fetchFile').mockResolvedValue(null);
+      vi.spyOn(Simulation.prototype, 'start').mockImplementation(() => undefined);
+      const invalid = { ...deck, cards: [null, deck.cards[0]] } as unknown as DeckState;
+      const nested = { ...bag, guid: 'outer', containedObjects: [{ ...bag, containedObjects: [invalid] }] };
+      const singleton = { ...deck, cards: [deck.cards[1]] };
+      try {
+        await room.init({ actorStates: [nested, singleton] });
+        const snapshot = room.getSimulationState();
+        expect(snapshot.actorStates).toMatchObject([{ guid: 'b' }]);
+        expect(JSON.stringify(snapshot)).not.toContain('private.png');
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+        expect(saveRoomState).toHaveBeenCalledWith(
+          roomTable.code,
+          expect.objectContaining({
+            actorStates: expect.arrayContaining([nested]) as UnknownActorState[],
+          }),
+        );
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        room.simulation?.dispose();
+      }
+    });
+
+    it('uses the exposed back for both rendered textures when joining a face-down mixed deck', () => {
+      const sim = getPhSim();
+      room.simulation = sim;
+      deck.cards[1].backURL = 'missing.png';
+      vi.spyOn(sim, 'toState').mockReturnValue({ actorStates: [deck] });
+      try {
+        expect(room.getSimulationState().actorStates).toMatchObject([
+          { cards: [{ backURL: 'back.png' }, { faceURL: 'back.png', backURL: 'missing.png' }] },
+        ]);
+        expect(deck.cards[1].faceURL).toBe('private.png');
+      } finally {
+        sim.dispose();
+      }
+    });
+
+    it('checkpoints a normalized singleton alongside an unrelated failed actor', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      const failed: ActorState = {
+        type: ActorType.ACTOR,
+        guid: 'missing',
+        name: 'Missing',
+        model: { meshURL: 'missing.obj' },
+      };
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockImplementation((_save, _loaded, _ok, fail) => {
+        fail?.(failed);
+        return Promise.resolve(sim);
+      });
+      const loose = { ...deck.cards[0], transformation: { position: [5, 1, 0] as [number, number, number] } };
+      vi.spyOn(sim, 'toState').mockReturnValue({ actorStates: [loose] });
+      try {
+        await room.init({ actorStates: [{ ...deck, cards: [deck.cards[0]] }, failed] });
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay * 2);
+        expect(saveRoomState).toHaveBeenCalledExactlyOnceWith(roomTable.code, { actorStates: [loose, failed] });
+        expect(room.getSimulationState().actorStates).toEqual([loose]);
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('checkpoints recovered loose card geometry once even with the same GUID', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      new ServerBase({ ...deck.cards[0], faceAspectRatio: 0.7 }, CreateBox('recovered', {}, sim.scene));
+      try {
+        await room.init({ actorStates: [{ ...deck.cards[0], faceAspectRatio: 1 }] });
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay * 2);
+        expect(saveRoomState).toHaveBeenCalledWith(roomTable.code, sim.toState());
+        expect(saveRoomState).toHaveBeenCalledOnce();
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('checkpoints a different loose card reusing the same GUID between saves', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const original = new ServerBase(deck.cards[0], CreateBox('original', {}, sim.scene));
+      try {
+        await room.init(sim.toState());
+        original.dispose();
+        new ServerBase({ ...deck.cards[0], sequence: 1 }, CreateBox('replacement', {}, sim.scene));
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+        expect(saveRoomState).toHaveBeenCalledWith(roomTable.code, sim.toState());
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('does not save a replacement card position against a discarded deck during another draw', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const original = new ServerBase(deck, CreateBox('original', {}, sim.scene));
+      const saveUpdate = vi.spyOn(roomsService, 'saveRoomProgressUpdate');
+      let finish!: () => void;
+      vi.spyOn(actionsHandler, 'handlePickItem').mockReturnValue(new Promise(resolve => (finish = resolve)));
+      try {
+        await room.init(sim.toState());
+        const socket = connect(user);
+        socket.onmessage?.({
+          target: socket,
+          data: JSON.stringify([{ type: ClientAction.PICK_ITEM, payload: 'other' }]),
+        });
+        socket.onclose?.({ target: socket });
+        original.dispose();
+        const replacement = new ServerBase({ ...deck.cards[0], guid: deck.guid }, CreateBox('card', {}, sim.scene));
+        replacement.position.x = 8;
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+        expect(saveUpdate).not.toHaveBeenCalled();
+        finish();
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+        expect(saveRoomState).toHaveBeenCalledWith(roomTable.code, sim.toState());
+      } finally {
+        finish();
+        clearTimeout(room.closeTimeout);
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('persists unrelated movement during a stalled draw without checkpointing a partial deck', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const moving = new ServerBase<ActorState>(
+        { type: ActorType.ACTOR, guid: 'moving', name: 'Moving', model: { meshURL: 'box' } },
+        CreateBox('moving', {}, sim.scene),
+      );
+      const snapshot = vi.spyOn(sim, 'toState').mockImplementation(() => ({ actorStates: [moving.toState(), deck] }));
+      const saveUpdate = vi.spyOn(roomsService, 'saveRoomProgressUpdate');
+      let finish!: () => void;
+      vi.spyOn(actionsHandler, 'handlePickItem').mockReturnValue(new Promise(resolve => (finish = resolve)));
+      try {
+        await room.init(sim.toState());
+        const socket = connect(user);
+        socket.onmessage?.({
+          target: socket,
+          data: JSON.stringify([{ type: ClientAction.PICK_ITEM, payload: deck.guid }]),
+        });
+        socket.onclose?.({ target: socket });
+        moving.position.x = 5;
+        snapshot.mockImplementation(() => ({
+          actorStates: [moving.toState(), { ...deck, cards: deck.cards.slice(1) }],
+        }));
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay * 2);
+        expect(saveUpdate).toHaveBeenCalledExactlyOnceWith(roomTable.code, {
+          actorStates: [{ guid: 'moving', transformation: { position: [5, 0, 0] } }],
+        });
+        expect(saveRoomState).not.toHaveBeenCalled();
+        finish();
+        snapshot.mockImplementation(() => ({ actorStates: [moving.toState(), ...deck.cards] }));
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+        expect(saveRoomState).toHaveBeenCalledWith(roomTable.code, sim.toState());
+      } finally {
+        finish();
+        clearTimeout(room.closeTimeout);
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it.each([false, true])('checkpoints reassigned pawn identities with movement (pending=%s)', async pending => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const pawn: ActorState = { type: ActorType.ACTOR, guid: 'pawn', name: 'pawn', model: { meshURL: 'box' } };
+      new ServerBase(pawn, CreateBox('one', {}, sim.scene));
+      const second = new ServerBase({ ...pawn, guid: 'fresh' }, CreateBox('two', {}, sim.scene));
+      let finish!: () => void;
+      vi.spyOn(actionsHandler, 'handlePickItem').mockReturnValue(new Promise(resolve => (finish = resolve)));
+      try {
+        await room.init({ actorStates: [pawn, { ...pawn }] });
+        if (pending) {
+          const socket = connect(user);
+          socket.onmessage?.({
+            target: socket,
+            data: JSON.stringify([{ type: ClientAction.PICK_ITEM, payload: 'other' }]),
+          });
+        }
+        second.position.x = 7;
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+        expect(saveRoomState.mock.calls[0]).toMatchObject([
+          roomTable.code,
+          { actorStates: [{ guid: 'pawn' }, { guid: 'fresh', transformation: { position: [7, 0, 0] } }] },
+        ]);
+      } finally {
+        finish();
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('saves normalized singleton movement while the first draw is still pending', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const loose = new ServerBase(deck.cards[0], CreateBox('card', {}, sim.scene));
+      let finish!: () => void;
+      vi.spyOn(actionsHandler, 'handlePickItem').mockReturnValue(new Promise(resolve => (finish = resolve)));
+      try {
+        await room.init({ actorStates: [{ ...deck, cards: [deck.cards[0]] }] });
+        const socket = connect(user);
+        socket.onmessage?.({
+          target: socket,
+          data: JSON.stringify([{ type: ClientAction.PICK_ITEM, payload: 'other' }]),
+        });
+        socket.onclose?.({ target: socket });
+        loose.position.x = 7;
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+        expect(saveRoomState.mock.calls[0]).toMatchObject([
+          roomTable.code,
+          { actorStates: [{ guid: loose.guid, transformation: { position: [7, 0, 0] } }] },
+        ]);
+      } finally {
+        finish();
+        clearTimeout(room.closeTimeout);
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('checkpoints a singleton normalized on load before saving moves under the card GUID', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const cards = deck.cards.slice(0, 1);
+      const normalized = { actorStates: cards };
+      vi.spyOn(sim, 'toState').mockReturnValue(normalized);
+      try {
+        await room.init({ actorStates: [{ ...deck, cards }] });
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+        expect(saveRoomState).toHaveBeenCalledWith(roomTable.code, normalized);
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('checkpoints a singleton drawn from a bag even though no deck appears on the table', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const cards = deck.cards.slice(0, 1);
+      const initial = { actorStates: [{ ...bag, containedObjects: [{ ...deck, cards }] }] };
+      const afterDraw = { actorStates: [{ ...bag, containedObjects: [] }, ...cards] };
+      const snapshot = vi.spyOn(sim, 'toState').mockReturnValue(initial);
+      try {
+        await room.init(initial);
+        snapshot.mockReturnValue(afterDraw);
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay * 2);
+        expect(saveRoomState).toHaveBeenCalledExactlyOnceWith(roomTable.code, afterDraw);
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it.each([false, true])(
+      'recovers releases when a checkpoint prevents shutdown before the deadline (moving=%s)',
+      async moving => {
+        vi.useFakeTimers();
+        const sim = getPhSim();
+        vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+        vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+        let finish!: () => void;
+        saveRoomState.mockReturnValueOnce(new Promise<void>(resolve => (finish = resolve)));
+        try {
+          await room.init({ actorStates: [] });
+          const owner = connect(user);
+          const player = connect(otherUser);
+          const card = new Card(deck.cards[0], CreateBox('drawn', {}, sim.scene));
+          await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+          expect(saveRoomState).toHaveBeenCalledOnce();
+          if (moving) {
+            const support = new Card(deck.cards[1], CreateBox('support', {}, sim.scene));
+            support.position.y = 2;
+            card.position.y = 4;
+          }
+          card.pick(otherUser.code, 1);
+          owner.onmessage?.({ target: owner, data: JSON.stringify([{ type: ClientAction.CLOSE, payload: null }]) });
+          if (moving) {
+            player.onmessage?.({
+              target: player,
+              data: JSON.stringify([{ type: ClientAction.MOVE_ACTOR, payload: { guid: card.guid, position: [8, 0] } }]),
+            });
+          }
+          player.onmessage?.({
+            target: player,
+            data: JSON.stringify([{ type: ClientAction.RELEASE_ACTOR, payload: card.guid }]),
+          });
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(sim.scene.isDisposed).toBe(false);
+          expect(card.picked).toBeNull();
+          expect(card.isDisposed()).toBe(false);
+        } finally {
+          finish();
+          clearInterval(room.savingInterval);
+          clearInterval(room.tickInterval);
+          sim.dispose();
+        }
+      },
+    );
+
+    it('finishes owner shutdown when an overlapping deck checkpoint fails', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const loose = { actorStates: deck.cards };
+      const merged = { actorStates: [deck] };
+      const snapshot = vi.spyOn(sim, 'toState').mockReturnValue(loose);
+      let failCheckpoint!: (error: Error) => void;
+      saveRoomState.mockReturnValueOnce(new Promise<void>((_, reject) => (failCheckpoint = reject)));
+      try {
+        await room.init(loose);
+        const owner = connect(user);
+        connect(otherUser);
+        new ServerBase(deck, CreateBox('deck', {}, sim.scene));
+        snapshot.mockReturnValue(merged);
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+        expect(saveRoomState).toHaveBeenCalledWith(roomTable.code, merged);
+
+        owner.onmessage?.({ target: owner, data: JSON.stringify([{ type: ClientAction.CLOSE, payload: null }]) });
+        owner.onclose?.({ target: owner });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(saveRoomState).toHaveBeenCalledOnce();
+        failCheckpoint(new Error('Transient checkpoint failure'));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(saveRoomState).toHaveBeenLastCalledWith(roomTable.code);
+        expect(sim.scene.isDisposed).toBe(true);
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        if (!sim.scene.isDisposed) sim.dispose();
+      }
+    });
+
+    it('skips redundant checkpoints when a saved deck reloads without face metadata', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Loader, 'loadMesh').mockImplementation(() => Promise.resolve(CreateBox('deck', {})));
+      vi.spyOn(Loader, 'fetchFile').mockResolvedValue(null);
+      const sim = await simulationFactory.create({ actorStates: [deck] });
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const saved = JSON.parse(JSON.stringify(sim.toState())) as SimulationStateSave;
+      try {
+        expect(saved.actorStates).toHaveLength(1);
+        await room.init(saved);
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+        expect(saveRoomState).not.toHaveBeenCalled();
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('checkpoints a shuffle of distinct faces sharing a GUID only once', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const cards = deck.cards.map((card, sequence) => ({ ...card, guid: 'shared', sequence }));
+      const initial = { actorStates: [{ ...deck, cards }] };
+      const shuffled = { actorStates: [{ ...deck, cards: [...cards].reverse() }] };
+      const snapshot = vi.spyOn(sim, 'toState').mockReturnValue(initial);
+      try {
+        await room.init(initial);
+        snapshot.mockReturnValue(shuffled);
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay * 2);
+        expect(saveRoomState).toHaveBeenCalledExactlyOnceWith(roomTable.code, shuffled);
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('writes the first merge checkpoint after the game load so resume selects the merge', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const loose = { actorStates: deck.cards };
+      const merged = { actorStates: [deck] };
+      const snapshot = vi.spyOn(sim, 'toState').mockReturnValue(loose);
+      let finishLoad!: () => void;
+      vi.spyOn(roomsService, 'saveRoomGameLoad').mockReturnValue(new Promise(resolve => (finishLoad = resolve)));
+      try {
+        await room.init(loose, 1, 1);
+        snapshot.mockReturnValue(merged);
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+        expect(saveRoomState).not.toHaveBeenCalled();
+        finishLoad();
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+        expect(saveRoomState).toHaveBeenCalledExactlyOnceWith(roomTable.code, merged);
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('checkpoints a merge and a collapse even when no surviving actor moved', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const loose = { actorStates: deck.cards };
+      const merged = { actorStates: [deck] };
+      const snapshot = vi.spyOn(sim, 'toState').mockReturnValue(loose);
+      try {
+        await room.init(loose);
+        snapshot.mockReturnValue(merged);
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay);
+        expect(saveRoomState).toHaveBeenCalledWith(roomTable.code, merged);
+
+        snapshot.mockReturnValue(loose);
+        await vi.advanceTimersByTimeAsync(roomTable.savingDelay * 2);
+        expect(saveRoomState).toHaveBeenLastCalledWith(roomTable.code, loose);
+        expect(saveRoomState).toHaveBeenCalledTimes(2);
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('sends a newly merged deck only once to a player joining before the next tick', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const snapshot = vi.spyOn(sim, 'toState').mockReturnValue({ actorStates: deck.cards });
+      try {
+        await room.init();
+        const existing = vi.spyOn(connect(user), 'send');
+        new ServerBase(deck, CreateBox('deck', {}, sim.scene));
+        snapshot.mockReturnValue({ actorStates: [deck] });
+        const joining = fakeSocket(otherUser);
+        const send = vi.spyOn(joining, 'send');
+        room.wss.emit('connection', joining);
+
+        vi.advanceTimersByTime(roomTable.stateTickDelay);
+
+        expect(existing).toHaveBeenCalledOnce();
+        const messages = JSON.parse(existing.mock.calls[0][0]) as ServerActionMsg[];
+        expect(messages.find(msg => msg.type === ServerAction.SPAWN_ACTOR)?.payload).toMatchObject({ guid: deck.guid });
+        expect(JSON.parse(send.mock.calls[0][0])).toMatchObject([
+          { type: ServerAction.STATE, payload: { actorStates: [{ guid: deck.guid }] } },
+        ]);
+        expect(send).toHaveBeenCalledOnce();
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('keeps a face-down replacement private to the holding tab', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      try {
+        await room.init();
+        const holder = connect(user);
+        const tab = connect(user);
+        const send = vi.spyOn(holder, 'send');
+        const other = vi.spyOn(tab, 'send');
+        const card = new Card(
+          { ...deck.cards[0], transformation: { rotation: [Math.PI, 0, 0] } },
+          CreateBox('card', {}, sim.scene),
+        );
+        card.pick(user.code, 1, deck.guid, 'tab/1');
+        card.holdOwner = Array.from(room.clients.values())[0].connectionId;
+        await vi.advanceTimersByTimeAsync(roomTable.stateTickDelay);
+        expect(JSON.parse(send.mock.calls[0][0])).toMatchObject([
+          { type: ServerAction.SPAWN_PICKED_ACTOR, payload: { state: { faceURL: 'private.png' } } },
+        ]);
+        expect(JSON.parse(other.mock.calls[0][0])).toMatchObject([{ type: ServerAction.SPAWN_ACTOR, payload: hidden }]);
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('reveals a hidden snapshot card only to its new holding connection', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const card = new Card(
+        { ...deck.cards[0], transformation: { rotation: [Math.PI, 0, 0] } },
+        CreateBox('card', {}, sim.scene),
+      );
+      try {
+        await room.init();
+        const holder = connect(user);
+        const observer = connect(otherUser);
+        const tab = connect(user);
+        const send = vi.spyOn(holder, 'send');
+        const other = vi.spyOn(observer, 'send');
+        const sameUser = vi.spyOn(tab, 'send');
+        holder.onmessage?.({
+          target: holder,
+          data: JSON.stringify([{ type: ClientAction.PICK_ACTOR, payload: card.guid }]),
+        });
+        expect(card.picked).toBe(user.code);
+        await vi.advanceTimersByTimeAsync(roomTable.stateTickDelay * 2);
+        expect(send).toHaveBeenCalledOnce();
+        expect(JSON.parse(send.mock.calls[0][0])).toMatchObject([
+          { type: ServerAction.RERENDER_CARD, payload: { guid: card.guid, grid: { faceURL: 'private.png' } } },
+        ]);
+        expect(other).not.toHaveBeenCalled();
+        expect(sameUser).not.toHaveBeenCalled();
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('reveals a loose card to a player joining just past edge-on within rotation precision', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const pose = (pitch: number): SimulationStateSave => ({
+        actorStates: [{ ...deck.cards[0], transformation: { rotation: [pitch, 0, 0] } }],
+      });
+      const snapshot = vi.spyOn(sim, 'toState').mockReturnValue(pose(Math.PI / 2 - 0.0001));
+      try {
+        await room.init();
+        connect(user);
+        snapshot.mockReturnValue(pose(Math.PI / 2 + 0.0001));
+        const joining = fakeSocket(otherUser);
+        const send = vi.spyOn(joining, 'send');
+        room.wss.emit('connection', joining);
+        expect(JSON.parse(send.mock.calls[0][0])).toMatchObject([
+          { type: ServerAction.STATE, payload: { actorStates: [hidden] } },
+        ]);
+
+        snapshot.mockReturnValue(pose(0));
+        vi.advanceTimersByTime(roomTable.stateTickDelay);
+        const messages = JSON.parse(send.mock.calls[1][0]) as ServerActionMsg[];
+        expect(messages.find(msg => msg.type === ServerAction.RERENDER_CARD)?.payload).toMatchObject({
+          guid: deck.cards[0].guid,
+          grid: { faceURL: 'private.png' },
+        });
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it('reveals a deck flipped between the initial snapshot and the first tick', async () => {
+      vi.useFakeTimers();
+      const sim = getPhSim();
+      vi.spyOn(sim, 'start').mockImplementation(() => undefined);
+      vi.spyOn(simulationFactory, 'create').mockResolvedValue(sim);
+      const snapshot = vi.spyOn(sim, 'toState').mockReturnValue({ actorStates: [deck] });
+      try {
+        await room.init();
+        const socket = connect(user);
+        const send = vi.spyOn(socket, 'send');
+        snapshot.mockReturnValue({ actorStates: [{ ...deck, transformation: { rotation: [0, 0, 0] } }] });
+
+        vi.advanceTimersByTime(roomTable.stateTickDelay);
+
+        expect(send).toHaveBeenCalledOnce();
+        const messages = JSON.parse(send.mock.calls[0][0]) as ServerActionMsg[];
+        expect(messages.find(msg => msg.type === ServerAction.RERENDER_DECK)?.payload).toMatchObject({
+          grid: { faceURL: 'private.png' },
+        });
+      } finally {
+        clearInterval(room.savingInterval);
+        clearInterval(room.tickInterval);
+        sim.dispose();
+      }
+    });
+
+    it.each(['deck', 'bag'] as const)(
+      'hides the faces on reconnect with a %s without changing the saved cards',
+      kind => {
+        const sim = getPhSim();
+        room.simulation = sim;
+        const actor = kind === 'deck' ? deck : bag;
+        const saved = structuredClone(actor);
+        vi.spyOn(sim, 'toState').mockReturnValue({ actorStates: [actor] });
+        try {
+          const redacted = { cards: [hidden, hidden] };
+          expect(room.getSimulationState().actorStates).toMatchObject([
+            kind === 'deck' ? redacted : { containedObjects: [redacted] },
+          ]);
+          expect(actor).toEqual(saved);
+        } finally {
+          sim.dispose();
+        }
+      },
+    );
+
+    it('keeps loose cards and face-up decks hidden even from the player holding the bag', () => {
+      const loose = { ...deck.cards[0], guid: 'loose' };
+      bag.containedObjects = [loose, { ...deck, transformation: { rotation: [0, 0, 0] } }];
+      const original = structuredClone(bag);
+
+      const [message] = new Client(user).prepareMessage(null, [
+        { type: ServerAction.SPAWN_PICKED_ACTOR, payload: { clientId: user.code, state: bag } },
+      ]);
+
+      expect(message).toMatchObject({
+        payload: { state: { containedObjects: [hidden, { cards: [hidden, hidden] }] } },
+      });
+      expect(bag).toEqual(original);
+    });
+
+    it.each([ServerAction.SPAWN_ACTOR, ServerAction.SPAWN_PICKED_ACTOR, ServerAction.RERENDER_BAG] as const)(
+      'hides a face-down deck inside nested bags for an observer receiving %s',
+      type => {
+        const outer = { ...bag, guid: 'outer', containedObjects: [bag] };
+        const original = structuredClone(outer);
+        let action: ServerActionMsg;
+        if (type === ServerAction.SPAWN_PICKED_ACTOR) {
+          action = { type, payload: { clientId: user.code, state: outer } };
+        } else if (type === ServerAction.RERENDER_BAG) {
+          action = { type, payload: { guid: outer.guid, containedObjects: outer.containedObjects } };
+        } else {
+          action = { type, payload: outer };
+        }
+
+        const [message] = new Client(otherUser).prepareMessage(null, [action]);
+
+        const redacted = { containedObjects: [{ containedObjects: [{ cards: [hidden, hidden] }] }] };
+        expect(message).toMatchObject({
+          type,
+          payload: type === ServerAction.SPAWN_PICKED_ACTOR ? { state: redacted } : redacted,
+        });
+        expect(outer).toEqual(original);
+      },
+    );
+  });
+
   describe('getSimulationState', () => {
     it('returns the patched state together with the download progress', () => {
       room.simulation = getPhSim();
@@ -626,7 +1355,10 @@ describe('SimulationRoom', () => {
             guid: 'deck',
             grid: { ...grid, faceURL: service.getAssetURL(grid.faceURL, ROOM_CODE) },
             size: 2,
-            cards: cards.map(card => ({ ...card, faceURL: service.getAssetURL(card.faceURL, ROOM_CODE) })),
+            cards: [
+              { ...cards[0], faceURL: grid.backURL },
+              { ...cards[1], faceURL: service.getAssetURL(grid.faceURL, ROOM_CODE) },
+            ],
           },
         },
         { type: ServerAction.RERENDER_BAG, payload: { guid: 'bag', containedObjects: [patchedState] } },

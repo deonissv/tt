@@ -6,11 +6,12 @@ import { Capability } from '@tt/rules';
 import { can } from './actor-rules';
 import type { Client } from '../rooms/client';
 import type { ServerBase } from './actors';
-import { returnCards } from './behaviors/card-deck';
+import { dropActor } from './behaviors/card-deck';
 
 export class ActionHandler {
   actors: ServerBase[] = [];
   client: Client;
+  private readonly disconnected = new WeakSet<Client>();
 
   handleActions(actions: ClientActionMsg[], actors: ServerBase[], client: Client): Promise<void> {
     this.actors = actors;
@@ -21,16 +22,17 @@ export class ActionHandler {
   handleAction(msg: ClientActionMsg): void | Promise<void> {
     switch (msg.type) {
       case ClientAction.PICK_ACTOR:
-        this.handlePickActor(msg.payload);
+        this.handlePickActor(msg.payload, msg.dragId);
         break;
       case ClientAction.RELEASE_ACTOR:
-        this.handleReleaseActor(msg.payload);
+        if (msg.cancel) this.heldActor(msg.payload)?.release();
+        else this.handleReleaseActor(msg.payload);
         break;
       case ClientAction.MOVE_ACTOR:
         this.handleMoveActor(msg.payload.guid, msg.payload.position);
         break;
       case ClientAction.PICK_ITEM:
-        return this.handlePickItem(msg.payload);
+        return this.handlePickItem(msg.payload, msg.dragId);
       case ClientAction.ROLL:
         this.handleRoll(msg.payload);
         break;
@@ -55,62 +57,97 @@ export class ActionHandler {
     }
   }
 
-  async handlePickItem(guid: string): Promise<void> {
-    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
+  async handlePickItem(guid: string, dragId?: string): Promise<void> {
+    const actor = this.containerTarget(guid);
     if (!actor || !can(actor, Capability.Container, { code: this.client.code })) return;
     try {
-      await actor.pickItem(this.client.code, this.client.pickHeight);
+      // A reconnect has the same player code but a different connection and drag.
+      const owner = this.client;
+      const { code, pickHeight } = owner;
+      const connected = () => !this.disconnected.has(owner);
+      const drawn = await actor.pickItem(code, pickHeight, dragId, owner.connectionId, connected);
+      if (drawn && drawn.dragId === dragId && this.ownsHold(drawn, owner)) {
+        if (this.disconnected.has(owner)) drawn.release();
+        else drawn.holdOwner = owner.connectionId;
+      }
     } catch (error) {
       Logger.error(`Failed to draw from container ${guid}`, error);
     }
   }
 
-  handlePickActor(guid: string) {
-    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
-    if (actor?.picked === null && can(actor, Capability.Pickable, { code: this.client.code }))
-      actor.pick(this.client.code, this.client.pickHeight);
-  }
-
-  handleReleaseActor(guid: string) {
-    const actor = this.actors.find(a => a.guid === guid && !a.isDisposed());
-    if (actor?.picked === this.client.code) {
-      actor.release();
-      returnCards(actor);
+  handlePickActor(guid: string, dragId?: string) {
+    const actor = this.liveActor(guid);
+    if (actor?.picked === null && can(actor, Capability.Pickable, { code: this.client.code })) {
+      actor.pick(this.client.code, this.client.pickHeight, undefined, dragId);
+      actor.holdOwner = this.client.connectionId;
     }
   }
 
+  private liveActor(guid: string) {
+    return this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
+  }
+
+  private ownsHold(actor: ServerBase, client: Client) {
+    // A surviving deck and a transferred card can both answer to the deck GUID.
+    return actor.picked === client.code && (!actor.holdOwner || actor.holdOwner === client.connectionId);
+  }
+
+  private heldActor(guid: string) {
+    return this.actors.find(
+      a => !a.isDisposed() && this.ownsHold(a, this.client) && (a.guid === guid || a.heldFromGuid === guid),
+    );
+  }
+
+  private containerTarget(guid: string) {
+    // Until the spawn arrives, the drawer still addresses the deck. Resolve
+    // their transferred hold first, even if other players can still draw from it.
+    return this.heldActor(guid) ?? this.liveActor(guid);
+  }
+
+  private orientationTarget(guid: string) {
+    // Hover commands may target an unheld actor. Only the current owner can
+    // use a transferred hold, including commands sent with the old deck GUID.
+    return this.heldActor(guid) ?? this.actors.find(a => a.guid === guid && !a.isDisposed() && a.picked === null);
+  }
+
+  handleReleaseActor(guid: string) {
+    const actor = this.heldActor(guid);
+    if (!actor || actor.releasePendingDraw()) return;
+    dropActor(actor);
+  }
+
   releaseHeld(client: Client, actors: ServerBase[]): void {
+    this.disconnected.add(client);
     for (const actor of actors) {
-      if (actor.picked === client.code) actor.release();
+      if (this.ownsHold(actor, client)) actor.release();
     }
   }
 
   handleMoveActor(guid: string, position: Tuple<number, 2>) {
-    const actor = this.actors.find(a => a.guid === guid && !a.isDisposed());
-    if (actor?.picked === this.client.code) actor.move(...position);
+    this.heldActor(guid)?.move(...position);
   }
   handleRoll(guid: string) {
-    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
+    const actor = this.liveActor(guid);
     if (actor && can(actor, Capability.Rollable, { code: this.client.code })) actor.roll();
   }
 
   handleShuffle(guid: string) {
-    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
+    const actor = this.containerTarget(guid);
     if (actor && can(actor, Capability.Shuffleable, { code: this.client.code })) actor.shuffle();
   }
 
   handleFlip(guid: string) {
-    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
+    const actor = this.orientationTarget(guid);
     if (actor && can(actor, Capability.Flippable, { code: this.client.code })) actor.flip();
   }
 
   handleRotateCW(guid: string) {
-    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
+    const actor = this.orientationTarget(guid);
     if (actor && can(actor, Capability.Rotatable, { code: this.client.code })) actor.rotateCW(this.client.rotationStep);
   }
 
   handleRotateCCW(guid: string) {
-    const actor = this.actors.find(actor => actor.guid === guid && !actor.isDisposed());
+    const actor = this.orientationTarget(guid);
     if (actor && can(actor, Capability.Rotatable, { code: this.client.code }))
       actor.rotateCCW(this.client.rotationStep);
   }

@@ -4,14 +4,82 @@ import { ClientAction, ServerAction } from '@tt/actions';
 import { Channel } from '@tt/channel';
 import type { Tuple } from '@tt/utils';
 import type { Dispatch, SetStateAction } from 'react';
-import { Simulation } from './Simulation';
+import { Simulation, type SimulationCallbacks } from './Simulation';
 import type { ClientBase } from './actors';
 
 const FRAME_RATE = 30;
 
-export class SimulationRoom {
-  static actions: ClientActionMsg[] = [];
+class RoomActions implements SimulationCallbacks {
+  actions: ClientActionMsg[] = [];
 
+  onRoll = (actor: Pick<ClientBase, 'guid'>) => {
+    this.actions.push({
+      type: ClientAction.ROLL,
+      payload: actor.guid,
+    });
+  };
+
+  onPickItem = (actor: ClientBase, dragId?: string) => {
+    this.actions.push({
+      dragId,
+      type: ClientAction.PICK_ITEM,
+      payload: actor.guid,
+    });
+  };
+
+  onMoveActor = (actor: Pick<ClientBase, 'guid'>, position: Tuple<number, 2>) => {
+    this.actions.push({
+      type: ClientAction.MOVE_ACTOR,
+      payload: { guid: actor.guid, position },
+    });
+  };
+
+  onPickActor = (actor: ClientBase, dragId?: string) => {
+    this.actions.push({
+      dragId,
+      type: ClientAction.PICK_ACTOR,
+      payload: actor.guid,
+    });
+  };
+
+  onReleaseActor: SimulationCallbacks['onReleaseActor'] = actor => {
+    this.actions.push({
+      type: ClientAction.RELEASE_ACTOR,
+      cancel: actor.cancel,
+      payload: actor.guid,
+    });
+  };
+
+  onShuffle = (actor: Pick<ClientBase, 'guid'>) => {
+    this.actions.push({
+      type: ClientAction.SHUFFLE,
+      payload: actor.guid,
+    });
+  };
+
+  onFlip = (actor: Pick<ClientBase, 'guid'>) => {
+    this.actions.push({
+      type: ClientAction.FLIP,
+      payload: actor.guid,
+    });
+  };
+
+  onCW = (actor: Pick<ClientBase, 'guid'>) => {
+    this.actions.push({
+      type: ClientAction.CW,
+      payload: actor.guid,
+    });
+  };
+
+  onCCW = (actor: Pick<ClientBase, 'guid'>) => {
+    this.actions.push({
+      type: ClientAction.CCW,
+      payload: actor.guid,
+    });
+  };
+}
+
+export class SimulationRoom {
   readonly ws: WebSocket;
   readonly simulation: Simulation;
   readonly clientId: string;
@@ -26,6 +94,7 @@ export class SimulationRoom {
     simulation: typeof SimulationRoom.prototype.simulation,
     clientId: typeof SimulationRoom.prototype.roomId,
     roomId: typeof SimulationRoom.prototype.roomId,
+    private readonly queue: RoomActions,
   ) {
     this.ws = ws;
     this.simulation = simulation;
@@ -40,22 +109,14 @@ export class SimulationRoom {
 
   sendUpdate() {
     const cursor = this.simulation.getCursor();
-    const simStateUpdate = cursor;
-    const updateStringified = JSON.stringify(simStateUpdate);
-    if (this.lastUpdate === updateStringified && SimulationRoom.actions.length === 0) {
-      return;
-    }
+    const updateStringified = JSON.stringify(cursor);
+    const { actions } = this.queue;
+    if (this.lastUpdate === updateStringified && actions.length === 0) return;
 
-    SimulationRoom.actions.push({
-      type: ClientAction.CURSOR,
-      payload: cursor,
-    });
-
-    if (SimulationRoom.actions.length > 0) {
-      Channel.send(this.ws, SimulationRoom.actions);
-      this.lastUpdate = updateStringified;
-      SimulationRoom.actions = [];
-    }
+    actions.push({ type: ClientAction.CURSOR, payload: cursor });
+    Channel.send(this.ws, actions);
+    this.lastUpdate = updateStringified;
+    this.queue.actions = [];
   }
 
   static async init(
@@ -73,6 +134,7 @@ export class SimulationRoom {
     }
     const clientId = AuthService.getJWT()!.code;
 
+    const queue = new RoomActions();
     let sim: Simulation | null = null;
     const buffer: ActionMsg[] = [];
 
@@ -97,7 +159,12 @@ export class SimulationRoom {
         }
         case ServerAction.SPAWN_PICKED_ACTOR: {
           if (action.payload.clientId === clientId) {
-            void sim.handleSpawnPickedActor(action.payload.state);
+            void sim.handleSpawnPickedActor(
+              action.payload.state,
+              action.payload.heldFromGuid,
+              action.payload.fromBagGuid,
+              action.payload.dragId,
+            );
           } else {
             void sim.handleSpawnActor(action.payload.state);
           }
@@ -145,7 +212,7 @@ export class SimulationRoom {
     });
 
     try {
-      sim = await Simulation.init(canvas, simState, SimulationRoom, signal);
+      sim = await Simulation.init(canvas, simState, queue, signal);
       signal?.throwIfAborted();
     } catch (error) {
       ws.close();
@@ -156,71 +223,8 @@ export class SimulationRoom {
     });
     sim.start();
 
-    return [new SimulationRoom(ws, sim, clientId, roomId), simState.downloadProgress];
+    return [new SimulationRoom(ws, sim, clientId, roomId, queue), simState.downloadProgress];
   }
-
-  static onRoll = (actor: ClientBase) => {
-    this.actions.push({
-      type: ClientAction.ROLL,
-      payload: actor.guid,
-    });
-  };
-
-  static onPickItem = (actor: ClientBase) => {
-    this.actions.push({
-      type: ClientAction.PICK_ITEM,
-      payload: actor.guid,
-    });
-  };
-
-  static onMoveActor = (actor: ClientBase, position: Tuple<number, 2>) => {
-    this.actions.push({
-      type: ClientAction.MOVE_ACTOR,
-      payload: { guid: actor.guid, position },
-    });
-  };
-
-  static onPickActor = (actor: ClientBase) => {
-    this.actions.push({
-      type: ClientAction.PICK_ACTOR,
-      payload: actor.guid,
-    });
-  };
-
-  static onReleaseActor = (actor: ClientBase) => {
-    this.actions.push({
-      type: ClientAction.RELEASE_ACTOR,
-      payload: actor.guid,
-    });
-  };
-
-  static onShuffle = (actor: ClientBase) => {
-    this.actions.push({
-      type: ClientAction.SHUFFLE,
-      payload: actor.guid,
-    });
-  };
-
-  static onFlip = (actor: ClientBase) => {
-    this.actions.push({
-      type: ClientAction.FLIP,
-      payload: actor.guid,
-    });
-  };
-
-  static onCW = (actor: ClientBase) => {
-    this.actions.push({
-      type: ClientAction.CW,
-      payload: actor.guid,
-    });
-  };
-
-  static onCCW = (actor: ClientBase) => {
-    this.actions.push({
-      type: ClientAction.CCW,
-      payload: actor.guid,
-    });
-  };
 
   closeRoom() {
     Channel.send(this.ws, [{ type: ClientAction.CLOSE, payload: null }]);
@@ -236,6 +240,8 @@ export class SimulationRoom {
 
   destructor() {
     if (this.updateTimeout) clearInterval(this.updateTimeout);
+    this.queue.actions = [];
     this.ws.close();
+    this.simulation.dispose();
   }
 }

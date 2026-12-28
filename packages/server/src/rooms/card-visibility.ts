@@ -1,36 +1,46 @@
-import { ActorType, type CardState, type Transformation, type UnknownActorState } from '@tt/states';
+import { ActorType, type CardGrid, type CardState, type Transformation, type UnknownActorState } from '@tt/states';
+import { facePointsDown } from '../simulation/card-orientation';
 
-/**
- * A card's face points down when its local up axis flips below the table
- * plane. With Babylon's yaw-pitch-roll order the up axis Y component is
- * cos(pitch) * cos(roll), multiplied by Y scale for mirrored saves. This is the
- * serialized-state equivalent of the
- * world-up test the live draw path performs on actors.
- */
 export function cardIsFaceDown(state: { type: ActorType; transformation?: Transformation }): boolean {
-  if (state.type !== ActorType.CARD) return false;
-  const rotation = state.transformation?.rotation;
-  const [x, , z] = rotation ?? [0, 0, 0];
-  const scaleY = state.transformation?.scale?.[1] ?? 1;
-  return Math.cos(x) * Math.cos(z) * scaleY < 0;
+  return state.type === ActorType.CARD && facePointsDown(state);
 }
 
-/**
- * Hides a face-down card's face from clients that do not hold it by
- * substituting the back texture for the face texture. The input state is
- * never mutated; holders receive their own state unchanged.
- */
+export function hideGrid<T extends CardGrid>(grid: T): T {
+  const hidden = { ...grid, faceURL: grid.backURL, cols: 1, rows: 1, sequence: 0 };
+  if ('guid' in grid && 'name' in grid) return { ...hidden, name: grid.guid };
+  return hidden;
+}
+
+// Deck order is local bottom-to-top. Only the last face can be visible,
+// regardless of how individual cards were oriented before they were merged.
+export function visibleDeckCards(cards: CardState[], faceDown: boolean): CardState[] {
+  return cards.map((card, index) => {
+    if (index !== cards.length - 1) return hideGrid(card);
+    // Initial loads and rerenders must use the same exposed back on a mixed deck.
+    return faceDown ? { ...hideGrid(card), faceURL: cards[0].backURL } : card;
+  });
+}
+
+// Nothing inside a bag is exposed, even when the bag itself is held.
+export function redactBagContents(contents: UnknownActorState[]): UnknownActorState[] {
+  return contents.map(item => {
+    if (item.type === ActorType.CARD) return hideGrid(item);
+    if (item.type === ActorType.DECK) return { ...item, cards: item.cards.map(hideGrid) };
+    if (item.type === ActorType.BAG) return { ...item, containedObjects: redactBagContents(item.containedObjects) };
+    return item;
+  });
+}
+
 export function redactCardFace(
   state: UnknownActorState,
-  receiverCode: string,
-  holderCode: string | null,
+  receiverCode?: string,
+  holderCode?: string | null,
 ): UnknownActorState {
-  if (!cardIsFaceDown(state) || holderCode === receiverCode) return state;
-
-  const redacted = structuredClone(state) as CardState;
-  redacted.faceURL = redacted.backURL;
-  redacted.cols = 1;
-  redacted.rows = 1;
-  redacted.sequence = 0;
-  return redacted;
+  if (state.type === ActorType.BAG) return { ...state, containedObjects: redactBagContents(state.containedObjects) };
+  if (state.type === ActorType.DECK && state.cards.length) {
+    return { ...state, cards: visibleDeckCards(state.cards, facePointsDown(state)) };
+  }
+  if (state.type !== ActorType.CARD || !cardIsFaceDown(state) || (holderCode && holderCode === receiverCode))
+    return state;
+  return hideGrid(state);
 }

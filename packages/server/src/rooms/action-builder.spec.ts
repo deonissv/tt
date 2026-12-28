@@ -243,6 +243,19 @@ describe('getActions', () => {
 });
 
 describe('getSimActions', () => {
+  it('replaces a reused GUID even when the new card serializes identically', () => {
+    const state = card('same');
+    const builder = makeBuilder([{ guid: state.guid }]);
+    builder.getSimActions({ actorStates: [state] });
+    builder.sim = { actors: [{ guid: state.guid, picked: 'drawer' }] };
+
+    expect(builder.getSimActions({ actorStates: [state] })).toEqual([
+      { type: ServerAction.REMOVE_ACTOR, payload: state.guid },
+      { type: ServerAction.SPAWN_PICKED_ACTOR, payload: { clientId: 'drawer', state } },
+    ]);
+    expect(builder.getSimActions({ actorStates: [state] })).toEqual([]);
+  });
+
   it('treats the first observed state as the baseline and emits nothing', () => {
     const builder = new ActionBuilder();
     const state: SimulationStateSave = { actorStates: [actorState()] };
@@ -300,6 +313,24 @@ describe('getSimActions', () => {
       { type: ServerAction.MOVE_ACTOR, payload: { guid: 'actor', position: [1, 2, 3] } },
       { type: ServerAction.ROTATE_ACTOR, payload: { guid: 'actor', position: [0, Math.PI / 2, 0] } },
     ]);
+  });
+
+  it('restores a deck face after crossing edge-on twice within rotation precision', () => {
+    const builder = makeBuilder();
+    const snapshot = (offset: number): SimulationStateSave => ({
+      actorStates: [
+        {
+          ...deck([card('bottom'), card('top')]),
+          transformation: { rotation: [Math.PI / 2 + offset, 0, 0] },
+        },
+      ],
+    });
+    builder.resetBaseline(snapshot(-0.0001));
+
+    const rerender = (offset: number) =>
+      builder.getSimActions(snapshot(offset)).find(action => action.type === ServerAction.RERENDER_DECK)?.payload;
+    expect(rerender(0.0001)).toMatchObject({ faceDown: true });
+    expect(rerender(-0.0001)).toMatchObject({ grid: { faceURL: 'top' } });
   });
 
   it('emits RERENDER_DECK when a deck card changes', () => {

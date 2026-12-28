@@ -4,8 +4,11 @@ import {
   hasProperty,
   hasOwnProperty,
   isArray,
+  isGuid,
   isNumber,
   isObject,
+  isPositiveFinite,
+  isReusableGuid,
   isString,
   isTuple,
   isUnknownObject,
@@ -82,6 +85,35 @@ describe('utils', () => {
       expect(isNumber(0)).toBe(true);
       expect(isNumber('5')).toBe(false);
       expect(isNumber(null)).toBe(false);
+    });
+
+    it.each([
+      [0.5, true],
+      [0, false],
+      [-1, false],
+      [NaN, false],
+      [Infinity, false],
+      ['1', false],
+      [undefined, false],
+    ])('isPositiveFinite(%s) is %s', (value, expected) => {
+      expect(isPositiveFinite(value)).toBe(expected);
+    });
+
+    it.each([
+      ['a1b2c3', true],
+      ['x'.repeat(64), true],
+      ['x'.repeat(65), false],
+      ['', false],
+      [7, false],
+      [undefined, false],
+    ])('accepts %s as a GUID: %s', (value, expected) => {
+      expect(isGuid(value)).toBe(expected);
+      expect(isReusableGuid(value)).toBe(expected);
+    });
+
+    it('does not reuse the GUIDs of tables', () => {
+      expect(isGuid('#table')).toBe(true);
+      expect(isReusableGuid('#table')).toBe(false);
     });
 
     it('isArray', () => {

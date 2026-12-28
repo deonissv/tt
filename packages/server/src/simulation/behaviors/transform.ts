@@ -20,30 +20,41 @@ export function alignToAxis(quaternion: Quaternion, target: Vector3): Quaternion
   return Quaternion.RotationAxis(axis, angle).multiply(quaternion).normalize();
 }
 
-export function pick(actor: ServerBase, clientId: string, pickHeight: number, getRotation: () => Quaternion): void {
-  if (actor.picked) return;
-
+/** Lift an actor out of normal physics so it can follow a target transform. */
+export function suspend(actor: ServerBase): void {
   actor.body.setLinearVelocity(Vector3.Zero());
   actor.body.setAngularVelocity(Vector3.Zero());
   // The lift target is set after the next physics step. Until then, a trigger
   // must not fall into the surface it was resting on.
   actor.body.setGravityFactor(0);
   actor.hk.setActivationControl(actor.body, PhysicsActivationControl.ALWAYS_ACTIVE);
+  actor.body.setCollisionCallbackEnabled(false);
+  actor.body.shape!.isTrigger = true;
+}
+
+export function pick(actor: ServerBase, clientId: string, pickHeight: number, getRotation: () => Quaternion): void {
+  if (actor.picked) return;
+
+  suspend(actor);
   actor.pickHeight = pickHeight;
   actor.__targetPosition = new Vector2(actor.position.x, actor.position.z);
   actor.__hoverAnchor = null;
 
   actor.__targetRotation = getRotation();
   actor.picked = clientId;
-  actor.body.setCollisionCallbackEnabled(false);
-  actor.body.shape!.isTrigger = true;
 }
 
 export function release(actor: ServerBase): void {
-  const rotation = actor.__targetRotation ?? actor.absoluteRotationQuaternion;
+  const rotation = actor.__targetRotation ?? actor.physicsRotation;
   // Apply the held orientation before the next step so the card drops without spin.
   if (actor.__targetRotation) {
-    actor.rotation = rotation.toEulerAngles();
+    if (actor.hasCardFaces) {
+      // Euler conversion can lose which face is up near a vertical pitch.
+      actor.rotationQuaternion = rotation.clone();
+      actor.computeWorldMatrix(true);
+    } else {
+      actor.rotation = rotation.toEulerAngles();
+    }
     actor._forceUpdate();
   }
   actor.body.setTargetTransform(actor.position, rotation);
@@ -64,16 +75,22 @@ export function move(actor: ServerBase, dx: number, dy: number): void {
   actor.__targetPosition?.addInPlaceFromFloats(dx, dy);
 }
 
+function nextTurnBase(actor: ServerBase): Quaternion {
+  // A card can receive more input before physics applies a handoff or a previous turn.
+  if (actor.picked === null || actor.hasCardFaces) {
+    return actor.__targetRotation ?? actor.physicsRotation;
+  }
+  return actor.physicsRotation;
+}
+
 export function flip(actor: ServerBase): void {
   const rotation = Quaternion.RotationAxis(Vector3.Right(), Math.PI);
-  const current =
-    actor.picked === null && actor.__targetRotation ? actor.__targetRotation : actor.absoluteRotationQuaternion;
+  const current = nextTurnBase(actor);
   actor.__targetRotation = current.multiply(rotation);
   actor.flipped = !actor.flipped;
 }
 
 export function rotate(actor: ServerBase, angle: number): void {
-  const current =
-    actor.picked === null && actor.__targetRotation ? actor.__targetRotation : actor.absoluteRotationQuaternion;
+  const current = nextTurnBase(actor);
   actor.__targetRotation = current.multiply(Quaternion.RotationAxis(Vector3.Up(), angle));
 }

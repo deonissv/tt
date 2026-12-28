@@ -53,7 +53,11 @@ interface ActionPayloads {
 }
 
 export type MsgMap = {
-  [K in SimAction]: { type: K; payload: ActionPayloads[K] };
+  [K in SimAction]: { type: K; payload: ActionPayloads[K] } & (K extends
+    ClientAction.PICK_ACTOR | ClientAction.PICK_ITEM
+    ? { dragId?: string }
+    : unknown) &
+    (K extends ClientAction.RELEASE_ACTOR ? { cancel?: boolean } : unknown);
 };
 
 export type ServerActionMsg = MsgMap[ServerAction];

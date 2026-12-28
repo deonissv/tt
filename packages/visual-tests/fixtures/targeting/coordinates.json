@@ -59,6 +59,9 @@
     }
   },
   "destinations": {
+    "clear-table": [640, 360],
+    "face-down-card": [593.5, 363.5],
+    "group-decks": [954.2, 467.9],
     "actor-after-drag": [441.5, 345.5],
     "extracted-card": [1073.5, 482.5],
     "extracted-tile": [686.5, 481.5]

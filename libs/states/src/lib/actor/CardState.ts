@@ -14,4 +14,6 @@ export interface CardGrid {
 
 export interface CardState extends ActorBaseState, CardGrid {
   type: ActorType.CARD;
+  /** Scale before merging, independent of the destination deck's transform. */
+  returnScale?: [number, number, number];
 }

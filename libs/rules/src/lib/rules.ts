@@ -1,4 +1,4 @@
-import { ActorType, type DieBaseState, type UnknownActorState } from '@tt/states';
+import { ActorType, type CardState, type DeckState, type DieBaseState, type UnknownActorState } from '@tt/states';
 import type { Tuple } from '@tt/utils';
 
 export enum Capability {
@@ -7,7 +7,14 @@ export enum Capability {
   Rotatable = 'ROTATABLE',
   Rollable = 'ROLLABLE',
   Container = 'CONTAINER',
+  DeckMerge = 'DECK_MERGE',
   Shuffleable = 'SHUFFLEABLE',
+  /** Made of playing cards: the side that is up decides what players see and draw. */
+  CardFaces = 'CARD_FACES',
+  /** Drawing from it while it is held passes the hold on to the drawn item. */
+  HoldHandoff = 'HOLD_HANDOFF',
+  /** Holds any kind of item, including ones that can be drawn from in turn. */
+  MixedContents = 'MIXED_CONTENTS',
 }
 
 export interface PlayerCtx {
@@ -17,6 +24,17 @@ export interface PlayerCtx {
 const STANDARD = new Set([Capability.Pickable, Capability.Flippable, Capability.Rotatable]);
 const DIE = new Set([...STANDARD, Capability.Rollable]);
 
+// Locking only pins an object in place. Tabletop Simulator still lets players
+// draw from a locked deck or bag (the drawn item itself is not locked), so
+// drawing stays available while every movement capability stays blocked.
+// A locked card also still has a face to hide.
+const KEPT_WHILE_LOCKED: ReadonlySet<Capability> = new Set([
+  Capability.Container,
+  Capability.CardFaces,
+  Capability.HoldHandoff,
+  Capability.MixedContents,
+]);
+
 /**
  * Actor-type extension checklist: add the ActorType entry, state schema,
  * persisted-state parser validators, this capability row, server binding
@@ -25,9 +43,16 @@ const DIE = new Set([...STANDARD, Capability.Rollable]);
  */
 export const BASE_CAPABILITIES: Record<ActorType, ReadonlySet<Capability>> = {
   [ActorType.ACTOR]: STANDARD,
-  [ActorType.BAG]: new Set([...STANDARD, Capability.Container, Capability.Shuffleable]),
-  [ActorType.CARD]: STANDARD,
-  [ActorType.DECK]: new Set([...STANDARD, Capability.Container, Capability.Shuffleable]),
+  [ActorType.BAG]: new Set([...STANDARD, Capability.Container, Capability.Shuffleable, Capability.MixedContents]),
+  [ActorType.CARD]: new Set([...STANDARD, Capability.DeckMerge, Capability.CardFaces]),
+  [ActorType.DECK]: new Set([
+    ...STANDARD,
+    Capability.DeckMerge,
+    Capability.CardFaces,
+    Capability.Container,
+    Capability.Shuffleable,
+    Capability.HoldHandoff,
+  ]),
   [ActorType.TILE]: STANDARD,
   [ActorType.DIE6ROUND]: DIE,
   [ActorType.DIE4]: DIE,
@@ -58,12 +83,15 @@ export function isContainerEmpty(state: UnknownActorState): boolean {
   return size === null || size < (state.type === ActorType.TILE_STACK ? 2 : 1);
 }
 
+export function can(
+  state: UnknownActorState,
+  capability: Capability.CardFaces,
+  _ctx?: PlayerCtx,
+): state is CardState | DeckState;
+export function can(state: UnknownActorState, capability: Capability, _ctx?: PlayerCtx): boolean;
 export function can(state: UnknownActorState, capability: Capability, _ctx?: PlayerCtx): boolean {
   if (!BASE_CAPABILITIES[state.type]?.has(capability)) return false;
-  // Locking only pins an object in place. Tabletop Simulator still lets players
-  // draw from a locked deck or bag (the drawn item itself is not locked), so
-  // Container stays available while every movement capability stays blocked.
-  if (state.locked && capability !== Capability.Container) return false;
+  if (state.locked && !KEPT_WHILE_LOCKED.has(capability)) return false;
   if (capability === Capability.Container && isContainerEmpty(state)) return false;
 
   if (capability === Capability.Shuffleable) {

@@ -1,7 +1,6 @@
 import type { HavokPlugin } from '@babylonjs/core';
 import type { HavokPhysicsWithBindings, HP_BodyId } from '@babylonjs/havok';
 import {
-  PhysicsActivationControl,
   PhysicsBody,
   PhysicsMotionType,
   PhysicsShapeMesh,
@@ -13,9 +12,11 @@ import {
 } from '@babylonjs/core';
 
 import { SharedBase } from '@tt/actors';
+import { can, Capability } from '@tt/rules';
 import type { SimulationSceneBase } from '@tt/simulation';
-import type { ActorBaseState } from '@tt/states';
-import { alignToAxis, flip, move, pick, release, rotate } from '../behaviors/transform';
+import type { ActorBaseState, ActorStateUpdate, Transformation, UnknownActorState } from '@tt/states';
+import { facePointsDown } from '../card-orientation';
+import { alignToAxis, flip, move, pick, release, rotate, suspend } from '../behaviors/transform';
 
 // A hovered actor pursues its target orientation in small steps until this
 // close to it, then is held briefly so residual velocities drain before the
@@ -23,6 +24,23 @@ import { alignToAxis, flip, move, pick, release, rotate } from '../behaviors/tra
 const CONVERGED_ROTATION_RADIANS = 0.005;
 const HOVERED_ROTATION_STEP_RADIANS = 0.2;
 const HOVERED_SETTLE_FRAMES = 10;
+
+// Babylon snaps near-vertical pitch to a right angle, losing which face is up.
+// Preserve the yaw-pitch-roll decomposition until the actual singularity.
+function cardRotation(rotation: Quaternion): [number, number, number] {
+  const angles = rotation.toEulerAngles();
+  if (Math.abs(angles.x) !== Math.PI / 2) return angles.asArray();
+  const { x, y, z, w } = rotation;
+  const upY = w * w + y * y - x * x - z * z;
+  const rightY = 2 * (x * y + z * w);
+  const cosPitch = Math.hypot(upY, rightY);
+  if (cosPitch < Number.EPSILON) return angles.asArray();
+  return [
+    Math.atan2(2 * (x * w - y * z), cosPitch),
+    Math.atan2(2 * (z * x + y * w), w * w + z * z - x * x - y * y),
+    Math.atan2(rightY, upY),
+  ];
+}
 
 export class ServerBase<T extends ActorBaseState = ActorBaseState> extends SharedBase<T> {
   defaultY: number;
@@ -36,6 +54,10 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
   flipped = false;
   flipOffset = 0;
   pickHeight = 0;
+  holdOwner?: symbol;
+  dragId?: string;
+  heldFromGuid?: string;
+  bagDraw?: { readonly guid: string };
 
   shapeLocalResult = new ShapeCastResult();
   hitWorldResult = new ShapeCastResult();
@@ -63,12 +85,68 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
     this.body.setCollisionCallbackEnabled(true);
     this.body.disablePreStep = false;
     this._setTransformations(state.transformation);
+    // Keep Havok from rounding nearly vertical cards to face-up during Euler synchronization.
+    if (this.hasCardFaces && !this.rotationQuaternion) {
+      const orientation = this.rotation.toQuaternion();
+      if (Math.abs(orientation.toEulerAngles().x) === Math.PI / 2) this.rotationQuaternion = orientation;
+    }
     this._forceUpdate();
 
     this.defaultY = this.body.getBoundingBox().extendSize.y;
     this.flipOffset = this.getFlipOffset();
 
     if (state.locked) this.lock();
+  }
+
+  override dispose(doNotRecurse?: boolean, disposeMaterialAndTextures?: boolean): void {
+    this.clearHeldGuid();
+    // Babylon clears the body’s shape during disposal. Each actor owns its current shape.
+    const shape = this.body.shape;
+    super.dispose(doNotRecurse, disposeMaterialAndTextures);
+    shape?.dispose();
+  }
+
+  // Reads the stored state directly: toState() needs the transformation that depends on this.
+  get hasCardFaces(): boolean {
+    return can(this.__state as UnknownActorState, Capability.CardFaces);
+  }
+
+  override get transformation(): Required<Transformation> {
+    const transform = super.transformation;
+    // Without an initial Euler rotation Havok updates only the quaternion.
+    // Draws, saves and visibility checks must agree on which face is up.
+    if (this.rotationQuaternion && this.hasCardFaces) {
+      transform.rotation = cardRotation(this.rotationQuaternion);
+    }
+    return transform;
+  }
+
+  override toStateUpdate(previous?: ActorBaseState): ActorStateUpdate | null {
+    let update = super.toStateUpdate(previous);
+    if (!previous || !this.hasCardFaces) return update;
+    // A turn below the movement threshold can still change the next draw.
+    const transformation = this.transformation;
+    if (facePointsDown(previous) !== facePointsDown({ transformation })) {
+      update = {
+        ...update,
+        guid: this.guid,
+        transformation: { ...update?.transformation, rotation: transformation.rotation },
+      };
+    }
+    const sleeping = this.sleeping;
+    if (sleeping === (previous.sleeping ?? false)) return update;
+    return { ...update, guid: this.guid, sleeping };
+  }
+
+  get heldHeight(): number {
+    return this.pickHeight + this.defaultY * (this.flipped ? 3 : 1);
+  }
+
+  continueHoverFrom(source: ServerBase): void {
+    if (!source.__hoverAnchor || source.picked !== null) return;
+    suspend(this);
+    this.__hoverAnchor = source.__hoverAnchor.clone();
+    this.__hoverSettled = source.__hoverSettled;
   }
 
   private updateTransformTarget() {
@@ -78,12 +156,7 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
       // contact leaves the body without a clean landing contact.
       if (this.__targetRotation !== null) {
         if (this.__hoverAnchor === null) {
-          this.body.setLinearVelocity(Vector3.Zero());
-          this.body.setAngularVelocity(Vector3.Zero());
-          this.body.setGravityFactor(0);
-          this.hk.setActivationControl(this.body, PhysicsActivationControl.ALWAYS_ACTIVE);
-          this.body.setCollisionCallbackEnabled(false);
-          this.body.shape!.isTrigger = true;
+          suspend(this);
           // Clear the swept geometry, including thin and off-center meshes.
           const bounds = this.body.getBoundingBox();
           const radius = Math.max(...bounds.vectorsWorld.map(point => Vector3.Distance(this.position, point)));
@@ -93,16 +166,16 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
 
         // Finish lifting before rotating so the mesh clears the table.
         if (Vector3.Distance(this.position, this.__hoverAnchor) > 0.01) {
-          this.body.setTargetTransform(this.__hoverAnchor, this.absoluteRotationQuaternion);
+          this.body.setTargetTransform(this.__hoverAnchor, this.physicsRotation);
           return;
         }
 
-        const dot = Math.abs(Quaternion.Dot(this.absoluteRotationQuaternion, this.__targetRotation));
+        const dot = Math.abs(Quaternion.Dot(this.physicsRotation, this.__targetRotation));
         const angle = 2 * Math.acos(Math.min(1, dot));
         let goal = this.__targetRotation;
         if (angle >= CONVERGED_ROTATION_RADIANS) {
           const fraction = Math.min(1, HOVERED_ROTATION_STEP_RADIANS / angle);
-          goal = Quaternion.Slerp(this.absoluteRotationQuaternion, this.__targetRotation, fraction);
+          goal = Quaternion.Slerp(this.physicsRotation, this.__targetRotation, fraction);
           this.__hoverSettled = 0;
         } else if (++this.__hoverSettled >= HOVERED_SETTLE_FRAMES) {
           this.release();
@@ -114,8 +187,7 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
     }
 
     if (this.__targetPosition !== null) {
-      let upHeight = this.defaultY + this.pickHeight;
-      if (this.flipped) upHeight += 2 * this.defaultY;
+      let upHeight = this.heldHeight;
 
       this.shapeLocalResult.reset();
       this.hitWorldResult.reset();
@@ -126,7 +198,7 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
           startPosition: this.position,
           endPosition: this.position.add(new Vector3(0, -999, 0)),
           shouldHitTriggers: true,
-          rotation: this.absoluteRotationQuaternion,
+          rotation: this.physicsRotation,
           ignoreBody: this.body,
         },
         this.shapeLocalResult,
@@ -139,8 +211,17 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
         this.obstacleHeight = null;
       }
       const pos = new Vector3(this.__targetPosition.x, upHeight, this.__targetPosition.y);
-      this.body.setTargetTransform(pos, this.__targetRotation ?? this.absoluteRotationQuaternion);
+      this.body.setTargetTransform(pos, this.__targetRotation ?? this.physicsRotation);
     }
+  }
+
+  get physicsRotation(): Quaternion {
+    // Decomposing a mirrored world matrix moves the reflection to Y. Root
+    // cards and decks must use the same local orientation as their saved pose.
+    if (this.hasCardFaces) {
+      return this.rotationQuaternion?.clone() ?? this.rotation.toQuaternion();
+    }
+    return this.absoluteRotationQuaternion;
   }
 
   get hk(): HavokPlugin {
@@ -160,14 +241,37 @@ export class ServerBase<T extends ActorBaseState = ActorBaseState> extends Share
   }
 
   getPickRotation(): Quaternion {
-    return alignToAxis(this.absoluteRotationQuaternion, Vector3.Up());
+    return alignToAxis(this.physicsRotation, Vector3.Up());
   }
 
-  pick(clientId: string, pickHeight: number) {
+  pick(clientId: string, pickHeight: number, heldFromGuid?: string, dragId?: string) {
+    if (this.picked !== null) return;
     pick(this, clientId, pickHeight, () => this.getPickRotation());
+    this.dragId = dragId;
+    if (heldFromGuid) this.continueHoldFrom(heldFromGuid);
+  }
+
+  /** Releases a hold whose drawn card is still loading. Returns false when there is none. */
+  releasePendingDraw(): boolean {
+    return false;
+  }
+
+  continueHoldFrom(guid: string) {
+    this.clearHeldGuid();
+    this.heldFromGuid = guid;
+    this.scene.reserveGUID(guid);
+  }
+
+  private clearHeldGuid() {
+    if (this.heldFromGuid) this.scene.releaseGUID(this.heldFromGuid);
+    this.heldFromGuid = undefined;
   }
 
   release() {
+    this.holdOwner = undefined;
+    this.dragId = undefined;
+    this.bagDraw = undefined;
+    this.clearHeldGuid();
     release(this);
   }
 

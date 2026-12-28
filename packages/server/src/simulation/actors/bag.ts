@@ -1,6 +1,6 @@
 import { Loader } from '@tt/loader';
 import { containerSize } from '@tt/rules';
-import type { ActorBaseState, BagState } from '@tt/states';
+import { ActorType, type ActorBaseState, type BagState } from '@tt/states';
 import { shuffle as shuffleItems, UUIDv4 } from '@tt/utils';
 import { releaseSlot, reserveSlot, restoreSlot, spawnDrawnItem } from '../behaviors/container';
 import { AssetsManager } from './assets-manager';
@@ -25,22 +25,29 @@ export class Bag extends ServerBase<BagState> {
     return containerSize(this.toState()) ?? 0;
   }
 
-  async pickItem(clientId: string, pickHeight: number): Promise<ServerBase | null> {
+  async pickItem(clientId: string, pickHeight: number, dragId?: string): Promise<ServerBase | null> {
     const state = this.toState();
     if (state.containedObjects.length < 1) return null;
     const child = structuredClone(state.containedObjects.at(-1)!);
     if (state.infinite) {
       refreshGUIDs(child);
-      return spawnDrawnItem(this, child, clientId, pickHeight);
+      return spawnDrawnItem(this, child, clientId, pickHeight, undefined, dragId);
     }
     const slot = reserveSlot(this, state.containedObjects.length, true);
     this.updateState({ guid: state.guid, containedObjects: structuredClone(state.containedObjects.slice(0, -1)) });
     try {
-      return await spawnDrawnItem(this, child, clientId, pickHeight, () => {
-        const containedObjects = [...this.toState().containedObjects];
-        containedObjects.splice(restoreSlot(slot), 0, child);
-        this.updateState({ guid: this.guid, containedObjects });
-      });
+      return await spawnDrawnItem(
+        this,
+        child,
+        clientId,
+        pickHeight,
+        () => {
+          const containedObjects = [...this.toState().containedObjects];
+          containedObjects.splice(restoreSlot(slot), 0, child);
+          this.updateState({ guid: this.guid, containedObjects });
+        },
+        dragId,
+      );
     } finally {
       releaseSlot(this, slot);
     }
@@ -57,7 +64,12 @@ export class Bag extends ServerBase<BagState> {
       return null;
     }
 
-    return new this(state, model);
+    // An empty deck has no actor to spawn. Remove it before reserving draw
+    // slots so a real asset failure can still restore the original ordering.
+    const containedObjects = state.containedObjects.filter(
+      item => item.type !== ActorType.DECK || item.cards.length > 0,
+    );
+    return new this({ ...state, containedObjects }, model);
   }
 
   shuffle() {

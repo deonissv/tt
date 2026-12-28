@@ -25,6 +25,7 @@ describe('client deck snapshots', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     scene.dispose();
     engine.dispose();
@@ -55,6 +56,27 @@ describe('client deck snapshots', () => {
     expect(deck.toState().cards).toEqual([]);
   });
 
+  it('keeps rendering resources bounded through flips and releases them on removal', async () => {
+    const cards = [card, { ...card, guid: 'top' }];
+    const state: DeckState = { guid: 'deck', name: 'Deck', type: ActorType.DECK, cards };
+    const model = CreateBox('deck', {}, scene);
+    model.material = scene.defaultMaterial;
+    const resources = () => [scene.multiMaterials.length, scene.materials.length, scene.textures.length];
+    const before = resources();
+    const deck = new Deck(state, model, new Texture(null, scene), new Texture(null, scene));
+    const loaded = resources();
+    const surfaces = model.subMeshes.length;
+    vi.spyOn(Loader, 'loadTexture').mockImplementation(() => Promise.resolve(new Texture(null, scene)));
+
+    await deck.rerenderDeck({ ...card, faceURL: card.backURL }, cards.length, cards);
+    await deck.rerenderDeck(card, cards.length, cards);
+
+    expect(model.subMeshes).toHaveLength(surfaces);
+    expect(resources()).toEqual(loaded);
+    deck.dispose();
+    expect(resources()).toEqual(before);
+  });
+
   it('adopts the delivered card order into its serialized state', async () => {
     const state: DeckState = { guid: 'deck', name: 'Deck', type: ActorType.DECK, cards: [card] };
     const texture = new Texture(null, scene);
@@ -83,5 +105,66 @@ describe('client deck snapshots', () => {
     finishLoading(null);
     await rendering;
     expect(deck.toState().cards).toEqual(shuffled);
+  });
+
+  it.each(['face', 'back'])('updates the visible side when the opposite %s fails', async missing => {
+    vi.useFakeTimers();
+    const state: DeckState = { guid: 'deck', name: 'Deck', type: ActorType.DECK, cards: [card, card, card] };
+    const previous = new Texture(null, scene);
+    const deck = new Deck(state, CreateBox('deck', {}, scene), previous, previous);
+    const next = { ...card, faceURL: 'new-face', backURL: 'new-back' };
+    const valid = new Texture(null, scene);
+    const load = vi
+      .spyOn(Loader, 'loadTexture')
+      .mockImplementation(url => Promise.resolve(url === 'new-' + missing ? null : valid));
+    await deck.rerenderDeck(next, 2, [next, next]);
+    const textures = () => deck.model.material!.getActiveTextures();
+    expect(textures().includes(valid)).toBe(true);
+    expect(textures().includes(previous)).toBe(false);
+    const recovered = new Texture(null, scene);
+    load.mockClear().mockResolvedValue(recovered);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(load).toHaveBeenCalledOnce();
+    expect(textures().includes(valid)).toBe(true);
+    expect(textures().includes(recovered)).toBe(true);
+  });
+
+  it('recovers a failed deck reveal and retains the successful texture', async () => {
+    vi.useFakeTimers();
+    const hidden = { ...card, faceURL: card.backURL };
+    const state: DeckState = { guid: 'deck', name: 'Deck', type: ActorType.DECK, cards: [hidden] };
+    const back = new Texture(null, scene);
+    const deck = new Deck(state, CreateBox('deck', {}, scene), back, back);
+    const incomplete = new Texture(null, scene);
+    const dispose = vi.spyOn(incomplete, 'dispose');
+    vi.spyOn(Loader, 'loadTexture')
+      .mockResolvedValueOnce(incomplete)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementation(() => Promise.resolve(new Texture(null, scene)));
+    const render = vi.spyOn(deck, 'renderDeck');
+
+    await deck.rerenderDeck(card, 1, [card]);
+    expect(dispose).not.toHaveBeenCalled();
+    expect(render).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(render).toHaveBeenLastCalledWith(incomplete, expect.any(Texture), card, 1);
+    expect(dispose).not.toHaveBeenCalled();
+    deck.dispose();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('cancels a failed reveal when the deck becomes empty', async () => {
+    vi.useFakeTimers();
+    const state: DeckState = { guid: 'deck', name: 'Deck', type: ActorType.DECK, cards: [card] };
+    const back = new Texture(null, scene);
+    const deck = new Deck(state, CreateBox('deck', {}, scene), back, back);
+    const load = vi.spyOn(Loader, 'loadTexture').mockResolvedValue(null);
+    await deck.rerenderDeck(card, 1, [card]);
+    await deck.rerenderDeck(card, 0, []);
+    load.mockClear();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(load).not.toHaveBeenCalled();
+    expect(deck.isEnabled()).toBe(false);
   });
 });

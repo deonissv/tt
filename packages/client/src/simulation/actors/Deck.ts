@@ -1,3 +1,4 @@
+import type { Scene } from '@babylonjs/core/scene';
 import type { Texture } from '@babylonjs/core/Materials/Textures/texture';
 import type { Mesh } from '@babylonjs/core/Meshes/mesh';
 import { Loader } from '@tt/loader';
@@ -5,8 +6,11 @@ import type { CardGrid, CardState, DeckState } from '@tt/states';
 import { AssetsManager } from './AssetsManages';
 import { Card } from './Card';
 import { ClientBase } from './ClientBase';
+import { RevealTextures } from './RevealTextures';
 
 export class Deck extends ClientBase<DeckState> {
+  private readonly reveal = new RevealTextures(this);
+
   constructor(state: DeckState, model: Mesh, faceTexture: Texture | null, backTexture: Texture | null) {
     super(state, model);
     if (state.cards.length === 0) {
@@ -17,23 +21,19 @@ export class Deck extends ClientBase<DeckState> {
     this.renderDeck(faceTexture, backTexture, state.cards.at(-1)!, state.cards.length);
   }
 
-  static async fromState(state: DeckState): Promise<Deck | null> {
-    const model = await Loader.loadMesh(AssetsManager.CARD_MODEL_URL);
-
-    if (!model) {
-      return null;
+  static async fromState(state: DeckState, scene?: Scene): Promise<Deck | null> {
+    if (!state.cards.length) {
+      const model = await Loader.loadMesh(AssetsManager.CARD_MODEL_URL, scene);
+      return model ? new Deck(state, model, null, null) : null;
     }
-
-    if (state.cards.length === 0) return new Deck(state, model, null, null);
-
-    const faceTexture = await Loader.loadTexture(state.cards.at(-1)!.faceURL);
-    const backTexture = await Loader.loadTexture(state.cards.at(0)!.backURL);
-
-    if (!faceTexture || !backTexture) {
-      return null;
+    const assets = await Card.loadAssets(state.cards.at(-1)!.faceURL, state.cards[0].backURL, scene);
+    if (!assets) return null;
+    const deck = new Deck(state, assets.model, assets.face, assets.back);
+    if (assets.incomplete) {
+      const grid = { ...state.cards.at(-1)!, backURL: state.cards[0].backURL };
+      void deck.rerenderDeck(grid, state.cards.length, state.cards);
     }
-
-    return new Deck(state, model, faceTexture, backTexture);
+    return deck;
   }
 
   renderDeck(faceTexture: Texture, backTexture: Texture, grid: CardGrid, size: number) {
@@ -47,15 +47,16 @@ export class Deck extends ClientBase<DeckState> {
     // The delivered order is authoritative for the client's serialized state.
     this.updateState({ guid: this.guid, cards });
     if (size === 0) {
+      this.reveal.cancel();
       this.setEnabled(false);
       return;
     }
-    const faceTexture = await Loader.loadTexture(grid.faceURL);
-    const backTexture = await Loader.loadTexture(grid.backURL);
-
-    if (!faceTexture || !backTexture) {
-      return;
-    }
-    this.renderDeck(faceTexture, backTexture, grid, size);
+    // Picking must match the server collider even while the old texture is visible.
+    this.model.scaling.y = size;
+    Card.applyGridWidth(this.model, grid);
+    this.model.computeWorldMatrix(true);
+    await this.reveal.load([grid.faceURL, grid.backURL], (face, back) => {
+      this.renderDeck(face, back, grid, size);
+    });
   }
 }

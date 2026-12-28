@@ -13,6 +13,7 @@ export {
 export { ActorMixin } from './ActorMixin';
 export { CardMixin } from './CardMixin';
 export {
+  CARD_MODEL_WIDTH,
   DEFAULT_MASS,
   DEFAULT_POSITION,
   DEFAULT_ROTATION,

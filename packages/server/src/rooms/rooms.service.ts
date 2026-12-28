@@ -32,6 +32,8 @@ export class RoomsService {
    * @returns The code of the room.
    */
   startSimulationRoom(roomTable: Room, simSave?: SimulationStateSave, gameId?: number, gameVersion?: number): string {
+    // Resume reads are asynchronous. Recheck immediately before synchronous registration.
+    if (this.roomRegistry.has(roomTable.code)) throw new BadRequestException('Room already started');
     const room = this.simulationRoomFactory.create(this, roomTable);
     try {
       // Fresh game loads and progress resumes both funnel here, so persisted
@@ -250,6 +252,23 @@ export class RoomsService {
     throw new BadRequestException('Failed to load game progress');
   }
 
+  private async writeProgress(
+    roomCode: string,
+    progress: Omit<Prisma.RoomProgressUncheckedCreateInput, 'roomId'>,
+  ): Promise<void> {
+    // Cancel blocked statements in PostgreSQL so a timed-out save cannot commit after a newer checkpoint.
+    await this.prismaService.$transaction(
+      async tx => {
+        await tx.$executeRaw`SET LOCAL lock_timeout = '2s'`;
+        await tx.$executeRaw`SET LOCAL statement_timeout = '10s'`;
+        const room = await tx.room.findUnique({ where: { code: roomCode }, select: { roomId: true } });
+        if (!room) throw new BadRequestException('Room not found');
+        await tx.roomProgress.create({ data: { ...progress, roomId: room.roomId } });
+      },
+      { timeout: 15000 },
+    );
+  }
+
   /**
    * Saves the progress update of a room.
    *
@@ -260,25 +279,8 @@ export class RoomsService {
   async saveRoomProgressUpdate(roomCode: string, stateUpdate: SimulationStateUpdate) {
     this.logger.log(`Saving progress update for room with code: ${roomCode}`);
 
-    const room = await this.findRoomByCode(roomCode);
-
-    if (!room) {
-      this.logger.warn(`Room not found with code: ${roomCode}`);
-      throw new BadRequestException('Room not found');
-    }
-
-    await this.prismaService.roomProgress.create({
-      data: {
-        roomId: room.roomId,
-        RoomProgressUpdate: {
-          create: {
-            content: stateUpdate as Prisma.InputJsonObject,
-          },
-        },
-      },
-      include: {
-        RoomProgressUpdate: true,
-      },
+    await this.writeProgress(roomCode, {
+      RoomProgressUpdate: { create: { content: stateUpdate as Prisma.InputJsonObject } },
     });
 
     this.logger.log(`Progress update saved for room with code: ${roomCode}`);
@@ -290,30 +292,19 @@ export class RoomsService {
    * @param roomCode - The code of the room.
    * @throws BadRequestException if the room or simulation room is not found.
    */
-  async saveRoomState(roomCode: string) {
+  async saveRoomState(roomCode: string, snapshot?: SimulationStateSave) {
     this.logger.log(`Saving state for room with code: ${roomCode}`);
 
-    const room = await this.findRoomByCode(roomCode);
     const simulationRoom = this.roomRegistry.get(roomCode);
-
-    if (!room || !simulationRoom) {
-      this.logger.warn(`Room not found with code: ${roomCode}`);
-      throw new BadRequestException('Room not found');
+    if (!simulationRoom) throw new BadRequestException('Room not found');
+    const simSave = snapshot ?? simulationRoom.simulation.toState();
+    const progress = { RoomProgressSave: { create: { content: simSave as Prisma.InputJsonObject } } };
+    if (simulationRoom.isClosing) {
+      // The final checkpoint follows the drain and has no subsequent autosave to retry it.
+      await this.prismaService.roomProgress.create({ data: { roomId: simulationRoom.room.roomId, ...progress } });
+    } else {
+      await this.writeProgress(roomCode, progress);
     }
-
-    const simSave = simulationRoom.simulation.toState();
-    this.logger.log(`Simulation state generated for room with code: ${roomCode}`);
-
-    await this.prismaService.roomProgress.create({
-      data: {
-        roomId: room.roomId,
-        RoomProgressSave: {
-          create: {
-            content: simSave as Prisma.InputJsonObject,
-          },
-        },
-      },
-    });
 
     this.logger.log(`State saved for room with code: ${roomCode}`);
   }
@@ -329,24 +320,7 @@ export class RoomsService {
   async saveRoomGameLoad(roomCode: string, gameId: number, gameVersion: number) {
     this.logger.log(`Saving game load for room with code: ${roomCode}, gameId: ${gameId}, gameVersion: ${gameVersion}`);
 
-    const room = await this.findRoomByCode(roomCode);
-
-    if (!room) {
-      this.logger.warn(`Room not found with code: ${roomCode}`);
-      throw new BadRequestException('Room not found');
-    }
-
-    await this.prismaService.roomProgress.create({
-      data: {
-        roomId: room.roomId,
-        RoomProgressGameLoad: {
-          create: {
-            gameId,
-            gameVersion,
-          },
-        },
-      },
-    });
+    await this.writeProgress(roomCode, { RoomProgressGameLoad: { create: { gameId, gameVersion } } });
 
     this.logger.log(`Game load saved for room with code: ${roomCode}`);
   }

@@ -1,3 +1,4 @@
+import { NullEngine, Scene } from '@babylonjs/core';
 import { MimeType } from '@tt/mime-resolver';
 import { Loader, type FileFetcher } from '../src';
 
@@ -8,6 +9,56 @@ const fetchedFile = (url: string): FetchedFile => ({ url, mime: MimeType.OBJ });
 describe('Loader.cachedFileFetcher', () => {
   afterEach(() => {
     Loader.Assets.clear();
+  });
+
+  it('refetches an empty model when its source recovers', async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const fetcher = vi
+      .fn<FileFetcher>()
+      .mockResolvedValueOnce(fetchedFile('data:# empty'))
+      .mockResolvedValueOnce(fetchedFile('data:o triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3'));
+    const original = Loader.fetchFile;
+    Loader.registerFileFetcher(Loader.cachedFileFetcher(fetcher));
+    try {
+      expect(await Loader.loadMesh('card.obj')).toBeNull();
+      const mesh = await Loader.loadMesh('card.obj');
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(mesh?.getTotalVertices()).toBe(3);
+    } finally {
+      Loader.registerFileFetcher(original);
+      scene.dispose();
+      engine.dispose();
+    }
+  });
+
+  it('evicts a fetched image that fails asynchronous decoding', async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const original = Loader.fetchFile;
+    const fetcher = vi
+      .fn<FileFetcher>()
+      .mockResolvedValueOnce(fetchedFile('broken'))
+      .mockResolvedValueOnce(fetchedFile('valid'));
+    Loader.registerFileFetcher(Loader.cachedFileFetcher(fetcher));
+    const create = engine.createTexture.bind(engine);
+    vi.spyOn(engine, 'createTexture').mockImplementationOnce((...args) => {
+      const error = args[6];
+      args[5] = null;
+      queueMicrotask(() => error?.('decode failed', new Error('truncated')));
+      return create(...args);
+    });
+    try {
+      const first = await Loader.loadTexture('face.png');
+      expect(first === null).toBe(true);
+      const second = await Loader.loadTexture('face.png');
+      expect(second?.isReady()).toBe(true);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally {
+      Loader.registerFileFetcher(original);
+      scene.dispose();
+      engine.dispose();
+    }
   });
 
   it('fetches each URL once and replays the same result', async () => {
