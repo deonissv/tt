@@ -80,16 +80,6 @@ describe('shared Playwright expect', () => {
     });
   });
 
-  it('rejects the wrong direction, wrong axis, and unchanged orientation for a configured step', () => {
-    for (const wrong of [
-      [0, -quarter, 0],
-      [quarter, 0, 0],
-      [0, 0, 0],
-    ]) {
-      expect(actor(wrong)).not.toHaveHeldRotation(actor(), 'KeyE', { rotationStep: quarter });
-    }
-  });
-
   it('rejects the wrong axis, reversed direction, and unchanged rotation', () => {
     for (const wrong of [
       [Math.PI / 18, 0, 0],

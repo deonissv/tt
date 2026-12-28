@@ -28,10 +28,6 @@ describe('TokenService', () => {
     vi.restoreAllMocks();
   });
 
-  it('should be defined', () => {
-    expect(tokenService).toBeDefined();
-  });
-
   describe('generateToken', () => {
     it('should return a token', () => {
       const signMock = vi.spyOn(JwtService.prototype, 'sign').mockReturnValue('token');

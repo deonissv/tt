@@ -53,11 +53,14 @@ describe('ActionHandler portable rules', () => {
     handler.client = player;
   });
 
-  it('rejects picking a locked actor before invoking runtime behavior', () => {
-    const actor = runtimeActor(actorState(true));
+  it.each([
+    { label: 'actor', state: actorState(true) },
+    { label: 'container', state: { ...bagState(1), locked: true } },
+  ])('rejects picking a locked $label before invoking runtime behavior', ({ state }) => {
+    const actor = runtimeActor(state);
     handler.actors = [actor];
 
-    handler.handlePickActor('actor');
+    handler.handlePickActor(state.guid);
 
     expect(actor.spies.pick).not.toHaveBeenCalled();
   });
@@ -71,8 +74,9 @@ describe('ActionHandler portable rules', () => {
     expect(actor.spies.pickItem).not.toHaveBeenCalled();
   });
 
-  it('allows extraction when portable container rules pass', async () => {
-    const actor = runtimeActor(bagState(1));
+  // Tabletop Simulator also allows drawing from a locked container.
+  it.each([false, true])('allows extraction from a container with locked = %s', async locked => {
+    const actor = runtimeActor({ ...bagState(1), locked });
     handler.actors = [actor];
 
     await handler.handlePickItem('bag');
@@ -84,31 +88,6 @@ describe('ActionHandler portable rules', () => {
       player.connectionId,
       expect.any(Function),
     );
-  });
-
-  it('allows extraction from a locked container like Tabletop Simulator does', async () => {
-    const lockedBag = { ...bagState(1), locked: true };
-    const actor = runtimeActor(lockedBag);
-    handler.actors = [actor];
-
-    await handler.handlePickItem('bag');
-
-    expect(actor.spies.pickItem).toHaveBeenCalledWith(
-      player.code,
-      player.pickHeight,
-      undefined,
-      player.connectionId,
-      expect.any(Function),
-    );
-  });
-
-  it('rejects grabbing a locked container before invoking runtime behavior', () => {
-    const actor = runtimeActor({ ...bagState(1), locked: true });
-    handler.actors = [actor];
-
-    handler.handlePickActor('bag');
-
-    expect(actor.spies.pick).not.toHaveBeenCalled();
   });
 
   it('requires at least two items before invoking shuffle behavior', () => {

@@ -85,7 +85,7 @@ describe('getSimActions', () => {
       },
       CreateBox('box', { size: 1 }),
     );
-    await wait(10);
+    await wait(500);
 
     const state = sim.toState();
     const actions = actionBuilder.getSimActions(state);
@@ -104,36 +104,10 @@ describe('getSimActions', () => {
         model: { meshURL: '' },
       },
     });
-  });
-
-  it('returns SPAWN_ACTOR actions', async () => {
-    sim = getPhSim();
-    const initState = sim.toState();
-    actionBuilder.prevSimState = initState;
-    actionBuilder.sim = sim;
-
-    sim.start();
-    await wait(100);
-
-    new ServerBase(
-      {
-        type: ActorType.ACTOR,
-        guid: 'box1',
-        name: 'box1',
-        transformation: { position: [3, 1, 0] },
-        model: { meshURL: '' },
-      },
-      CreateBox('box', { size: 1 }),
-    );
-    await wait(500);
-
-    const state = sim.toState();
-    const actions = actionBuilder.getSimActions(state);
-
-    const spawnAction = actions.find(action => action.type === ServerAction.SPAWN_ACTOR)!;
-    expect(spawnAction.payload.transformation!.position![0]).toBeCloseTo(3);
-    expect(spawnAction.payload.transformation!.position![1]).toBeCloseTo(0.55);
-    expect(spawnAction.payload.transformation!.position![2]).toBeCloseTo(0);
+    const [x, y, z] = spawnAction.payload.transformation!.position!;
+    expect(x).toBeCloseTo(3);
+    expect(y).toBeCloseTo(0.55);
+    expect(z).toBeCloseTo(0);
   });
 
   it('broadcasts deck removal and both cards when drawing from a two-card deck', async () => {

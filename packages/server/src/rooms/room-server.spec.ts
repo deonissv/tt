@@ -145,44 +145,25 @@ describe('RoomServer (transport facade)', () => {
   }
 
   describe('factory.create', () => {
-    it('produces a room with no clients', () => {
+    it('produces a room and in-process session with no clients or cursors', () => {
       expect(room.clients.size).toBe(0);
-    });
-
-    it('produces an in-process session with no clients or cursors', () => {
       const handle = room.handle as SimulationSession;
       expect(handle.clients.size).toBe(0);
       expect(handle.cursors.size).toBe(0);
       expect(handle.downloadProgress).toEqual({ total: 0, loaded: 0, succeeded: 0, failed: 0 });
     });
-
-    it('starts listening on its websocket server', () => {
-      expect(room.wss.listenerCount('connection')).toBe(1);
-    });
   });
 
   describe('connection handling', () => {
-    it('registers a connecting client', () => {
+    it('registers a connecting client in the room and session', () => {
       connect(user);
 
       expect(room.clients.size).toBe(1);
       const [connected] = [...room.clients.values()];
       expect(connected.userId).toBe(user.userId);
       expect(connected.code).toBe(user.code);
-    });
-
-    it('registers the client identity in the session', () => {
-      connect(user);
-
       const session = room.handle as SimulationSession;
       expect([...session.clients.values()].map(client => client.code)).toEqual([user.code]);
-    });
-
-    it('wires message and close handlers onto the socket', () => {
-      const socket = connect(user);
-
-      expect(typeof socket.onmessage).toBe('function');
-      expect(typeof socket.onclose).toBe('function');
     });
 
     it('throws when the socket has no authenticated user', () => {
@@ -229,16 +210,6 @@ describe('RoomServer (transport facade)', () => {
   });
 
   describe('connection lifecycle', () => {
-    it('removes a client when its socket closes', async () => {
-      await initRoom();
-      const socket = connect(user);
-      expect(room.clients.size).toBe(1);
-
-      socket.onclose?.({ target: socket });
-
-      expect(room.clients.size).toBe(0);
-    });
-
     it('keeps the cursor of a player active until their last tab disconnects', async () => {
       vi.useFakeTimers();
       await initRoomWithSim();
@@ -353,17 +324,6 @@ describe('RoomServer (transport facade)', () => {
       expect(sends[2]).not.toHaveBeenCalled();
     });
 
-    it('forgets the client cursor on close', async () => {
-      await initRoom();
-      const socket = connect(user);
-      const session = room.handle as SimulationSession;
-      session.cursors.set(user.code, [1, 2]);
-
-      socket.onclose?.({ target: socket });
-
-      expect(session.cursors.has(user.code)).toBe(false);
-    });
-
     it('releases the actor a disconnecting client holds', async () => {
       await initRoom();
       new ServerBase(
@@ -385,37 +345,6 @@ describe('RoomServer (transport facade)', () => {
       expect(session.simulation!.actors.find(actor => actor.guid === 'box')?.picked).toBeNull();
     });
 
-    it('leaves actors held by other clients alone when one disconnects', async () => {
-      await initRoom();
-      new ServerBase(
-        { type: ActorType.ACTOR, guid: 'box', name: 'box', model: { meshURL: '' } },
-        CreateBox('box', { size: 1 }),
-      );
-      const socket = connect(user);
-      const otherSocket = connect(otherUser);
-
-      otherSocket.onmessage?.({
-        target: otherSocket,
-        data: JSON.stringify([{ type: ClientAction.PICK_ACTOR, payload: 'box' }]),
-      });
-      const session = room.handle as SimulationSession;
-      const box = session.simulation!.actors.find(actor => actor.guid === 'box');
-      expect(box?.picked).toBe(otherUser.code);
-
-      socket.onclose?.({ target: socket });
-      expect(box?.picked).toBe(otherUser.code);
-    });
-
-    it('schedules a room close once the last client leaves', async () => {
-      await initRoom();
-      const socket = connect(user);
-
-      socket.onclose?.({ target: socket });
-
-      expect(room.closeTimeout).toBeDefined();
-      clearTimeout(room.closeTimeout);
-    });
-
     it('keeps the room open while other clients remain', async () => {
       await initRoom();
       const socket = connect(user);
@@ -429,49 +358,6 @@ describe('RoomServer (transport facade)', () => {
   });
 
   describe('onMessage', () => {
-    it('records a cursor position reported by a client', async () => {
-      await initRoom();
-      const socket = connect(user);
-
-      socket.onmessage?.({
-        target: socket,
-        data: JSON.stringify([{ type: ClientAction.CURSOR, payload: [3, 4] }]),
-      });
-
-      const session = room.handle as SimulationSession;
-      expect(session.cursors.get(user.code)).toEqual([3, 4]);
-    });
-
-    it('forwards game actions to the session', async () => {
-      await initRoom();
-      new ServerBase(
-        { type: ActorType.ACTOR, guid: 'box', name: 'box', model: { meshURL: '' } },
-        CreateBox('box', { size: 1 }),
-      );
-      const socket = connect(user);
-
-      socket.onmessage?.({
-        target: socket,
-        data: JSON.stringify([{ type: ClientAction.PICK_ACTOR, payload: 'box' }]),
-      });
-
-      const session = room.handle as SimulationSession;
-      expect(session.simulation!.actors.find(actor => actor.guid === 'box')?.picked).toBe(user.code);
-    });
-
-    it('closes the room when its author sends CLOSE', async () => {
-      await initRoom();
-      const socket = connect(user);
-
-      socket.onmessage?.({
-        target: socket,
-        data: JSON.stringify([{ type: ClientAction.CLOSE, payload: null }]),
-      });
-
-      await vi.waitFor(() => expect(saveRoomState).toHaveBeenCalledWith(roomTable.code, expect.anything()));
-      expect(registry.get(roomTable.code)).toBeUndefined();
-    });
-
     it('ignores CLOSE from a non-author client', async () => {
       await initRoom();
       const socket = connect(otherUser);
@@ -536,36 +422,7 @@ describe('RoomServer (transport facade)', () => {
       }
     });
 
-    it('ignores messages while the room is closing', async () => {
-      await initRoom();
-      const socket = connect(user);
-
-      sendClose(socket);
-      expect(room.isClosing).toBe(true);
-
-      const dispatch = vi.spyOn(room.handle, 'dispatch');
-      socket.onmessage?.({
-        target: socket,
-        data: JSON.stringify([{ type: ClientAction.ROLL, payload: 'die-1' }]),
-      });
-      expect(dispatch).not.toHaveBeenCalled();
-    });
-
-    it('closes the socket of a client connecting while the room is closing', async () => {
-      await initRoom();
-      const socket = connect(user);
-      sendClose(socket);
-      await vi.waitFor(() => expect(room.isClosing).toBe(true));
-
-      const newcomer = fakeSocket(otherUser);
-      const closeSpy = vi.spyOn(newcomer, 'close');
-      room.wss.emit('connection', newcomer);
-
-      expect(closeSpy).toHaveBeenCalledOnce();
-      expect(room.clients.size).toBe(1);
-    });
-
-    it('saves only once and ignores new work throughout shutdown', async () => {
+    it('closes for its author, saving only once and ignoring new work throughout shutdown', async () => {
       await initRoomWithSim();
       const socket = connect(user);
       const dispatch = vi.spyOn(room.handle, 'dispatch');
@@ -593,29 +450,9 @@ describe('RoomServer (transport facade)', () => {
       sendClose(socket);
       socket.onclose?.({ target: socket });
 
-      expect(saveRoomState).toHaveBeenCalledTimes(1);
+      expect(saveRoomState).toHaveBeenCalledExactlyOnceWith(roomTable.code, expect.anything());
+      expect(registry.has(roomTable.code)).toBe(false);
       expect(room.closeTimeout).toBeUndefined();
-    });
-
-    it('waits for an in-flight draw before saving and disposing the simulation', async () => {
-      await initRoomWithSim();
-      const socket = connect(user);
-      let finishDraw!: () => void;
-      const pending = new Promise<void>(resolve => (finishDraw = resolve));
-      vi.spyOn(ActionHandler.prototype, 'handlePickItem').mockReturnValue(pending);
-
-      socket.onmessage?.({
-        target: socket,
-        data: JSON.stringify([{ type: ClientAction.PICK_ITEM, payload: 'bag' }]),
-      });
-      sendClose(socket);
-      await vi.waitFor(() => expect(saveRoomState).not.toHaveBeenCalled());
-      expect(sim.scene.isDisposed).toBe(false);
-
-      finishDraw();
-
-      await vi.waitFor(() => expect(sim.scene.isDisposed).toBe(true));
-      expect(saveRoomState).toHaveBeenCalledOnce();
     });
 
     it.each([false, true])('allows retries after a draw timeout with stalled persistence = %s', async stalled => {

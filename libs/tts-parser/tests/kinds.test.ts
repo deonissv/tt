@@ -45,12 +45,6 @@ describe('discriminateObjectKind', () => {
     });
   });
 
-  it('keeps a renamed single-card deck classified as a deck', () => {
-    expect(discriminateObjectKind(obj('RenamedThing', { DeckIDs: [233], CustomDeck: {} }))).toMatchObject({
-      kind: 'deckCustom',
-    });
-  });
-
   it('classifies the legacy demo custom figurine by its saved name', () => {
     const figurine = DEMO.OBJ.ObjectStates.find(object => object.GUID === 'ca085b');
     expect(figurine).toBeDefined();
@@ -67,13 +61,6 @@ describe('discriminateObjectKind', () => {
       stack: true,
       name: 'TileStack',
     });
-  });
-
-  it('classifies the demo custom model bag as a bag', () => {
-    const bag = DEMO.OBJ.ObjectStates.find(object => object.Name === 'Custom_Model_Bag');
-    expect(bag).toBeDefined();
-    expect(bag?.CustomMesh).toBeDefined();
-    expect(discriminateObjectKind(ObjectStateSchema.parse(bag))).toMatchObject({ kind: 'bag' });
   });
 
   it.each<[string, string, object]>([

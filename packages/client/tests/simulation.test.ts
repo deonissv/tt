@@ -29,11 +29,6 @@ describe('Simulation', () => {
     });
   });
 
-  it('should create a new simulation', () => {
-    const sim = getSim();
-    expect(sim).toBeDefined();
-  });
-
   describe('actions', () => {
     it('should handle move actor', () => {
       const sim = getSim();

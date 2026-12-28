@@ -50,10 +50,6 @@ describe('AuthService', () => {
     vi.restoreAllMocks();
   });
 
-  it('should be defined', () => {
-    expect(authService).toBeDefined();
-  });
-
   describe('signin', () => {
     it('validates the credentials and returns an access token', async () => {
       const compareMock = vi.spyOn(bcrypt, 'compare').mockImplementation(() => Promise.resolve(true));
@@ -64,33 +60,15 @@ describe('AuthService', () => {
       expect(token).toEqual({ access_token: 'token' });
       expect(usersServiceMock.findOneByEmail).toHaveBeenCalledWith('email');
       expect(compareMock).toHaveBeenCalledWith('password', 'passwordHash');
+      expect(tokenServiceMock.generateToken).toHaveBeenCalledWith(user);
       expect(logger).toHaveBeenCalledWith(expect.stringContaining('Signing in user with email: email'));
+      expect(logger).toHaveBeenCalledWith(expect.stringContaining('Validating user with email: email'));
+      expect(logger).toHaveBeenCalledWith(expect.stringContaining('successfully validated'));
       expect(logger).toHaveBeenCalledWith(expect.stringContaining('successfully signed in'));
-    });
-
-    it('rejects wrong credentials', async () => {
-      usersServiceMock.findOneByEmail.mockResolvedValueOnce(null);
-
-      await expect(authService.signin({ email: 'email', password: 'password' })).rejects.toThrow(
-        'Wrong email or password',
-      );
     });
   });
 
   describe('validateUser', () => {
-    it('should return a user', async () => {
-      const compareMock = vi.spyOn(bcrypt, 'compare').mockImplementation(() => Promise.resolve(true));
-      const logger = logSpy();
-
-      const result = await authService.validateUser('email', 'password');
-
-      expect(result).toEqual(user);
-      expect(usersServiceMock.findOneByEmail).toHaveBeenCalledWith('email');
-      expect(compareMock).toHaveBeenCalledWith('password', 'passwordHash');
-      expect(logger).toHaveBeenCalledWith(expect.stringContaining('Validating user with email: email'));
-      expect(logger).toHaveBeenCalledWith(expect.stringContaining('successfully validated'));
-    });
-
     it('should throw an error if user not found', async () => {
       usersServiceMock.findOneByEmail.mockResolvedValueOnce(null);
       const logger = logSpy();

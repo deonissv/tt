@@ -24,63 +24,17 @@ describe('TTSParser - parseTransform', () => {
     },
   );
 
-  it('should correctly parse a standard transformation object', () => {
-    const transform = {
-      posX: 10,
-      posY: 20,
-      posZ: 30,
-      rotX: 45,
-      rotY: 90,
-      rotZ: 180,
-      scaleX: 1,
-      scaleY: 1,
-      scaleZ: 1,
-    };
-    const expected = {
-      position: [10, 20, 30],
-      rotation: [45, 90, 180].map(deg => (deg * Math.PI) / 180),
+  it.each([
+    { sign: 'positive', position: [10, 20, 30], degrees: [45, 90, 180] },
+    { sign: 'negative', position: [-10, -20, -30], degrees: [-45, -90, -180] },
+    { sign: 'zero', position: [0, 0, 0], degrees: [0, 0, 0] },
+  ])('should parse $sign position and rotation values', ({ position, degrees }) => {
+    const [posX, posY, posZ] = position;
+    const [rotX, rotY, rotZ] = degrees;
+    expect(TTSParser.parseTransform({ posX, posY, posZ, rotX, rotY, rotZ, scaleX: 1, scaleY: 1, scaleZ: 1 })).toEqual({
+      position,
+      rotation: degrees.map(deg => (deg * Math.PI) / 180),
       scale: [1, 1, 1],
-    };
-    expect(TTSParser.parseTransform(transform)).toEqual(expected);
-  });
-
-  it('should handle negative values for position and rotation', () => {
-    const transform = {
-      posX: -10,
-      posY: -20,
-      posZ: -30,
-      rotX: -45,
-      rotY: -90,
-      rotZ: -180,
-      scaleX: 1,
-      scaleY: 1,
-      scaleZ: 1,
-    };
-    const expected = {
-      position: [-10, -20, -30],
-      rotation: [-45, -90, -180].map(deg => (deg * Math.PI) / 180),
-      scale: [1, 1, 1],
-    };
-    expect(TTSParser.parseTransform(transform)).toEqual(expected);
-  });
-
-  it('should correctly handle zero values', () => {
-    const transform = {
-      posX: 0,
-      posY: 0,
-      posZ: 0,
-      rotX: 0,
-      rotY: 0,
-      rotZ: 0,
-      scaleX: 1,
-      scaleY: 1,
-      scaleZ: 1,
-    };
-    const expected = {
-      position: [0, 0, 0],
-      rotation: [0, 0, 0].map(deg => (deg * Math.PI) / 180),
-      scale: [1, 1, 1],
-    };
-    expect(TTSParser.parseTransform(transform)).toEqual(expected);
+    });
   });
 });

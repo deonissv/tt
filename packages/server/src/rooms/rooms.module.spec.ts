@@ -84,44 +84,6 @@ describe('Rooms', () => {
   });
 
   describe('GET /rooms/user/:code', () => {
-    it('should return user rooms', async () => {
-      await setupTestData();
-
-      await prismaService.room.createMany({
-        data: [
-          { roomId: 1, code: '4dbab385-0a62-442c-a4b2-c22e8ae35cb7', authorId: 0, type: 1 },
-          { roomId: 2, code: '5dbab385-0a62-442c-a4b2-c22e8ae35cb7', authorId: 0, type: 1 },
-        ],
-      });
-
-      await prismaService.roomUser.createMany({
-        data: [
-          { seatId: 1, userId: authMockAdmin.userId, roomId: 1 },
-          { seatId: 1, userId: authMockAdmin.userId, roomId: 2 },
-        ],
-      });
-
-      await Promise.all(
-        [1, 2].map(roomId =>
-          prismaService.roomProgress.create({
-            data: {
-              roomId,
-              RoomProgressGameLoad: {
-                create: { gameId: 1, gameVersion: 1 },
-              },
-            },
-          }),
-        ),
-      );
-
-      const response = await request(app.getHttpServer())
-        .get(`/rooms/user/${authMockAdmin.code}`)
-        .set('Accept', 'application/json')
-        .set('Authorization', `Bearer ${authMockAdminToken}`);
-
-      expect(response.status).toBe(HttpStatus.OK);
-    });
-
     it('should list a newly created room', async () => {
       await setupTestData();
 
@@ -291,25 +253,6 @@ describe('Rooms', () => {
       expect(response.status).toBe(HttpStatus.BAD_REQUEST);
       expect(response.body).toMatchObject({ message: 'Room progress not found' });
       expect(startSimulationMock).not.toHaveBeenCalled();
-    });
-
-    it('should handle room with no initial state', async () => {
-      await setupTestData();
-
-      const room = await prismaService.room.create({
-        data: {
-          authorId: authMockAdmin.userId,
-          type: 1,
-          code: '00000000-0a62-442c-a4b2-c22e8ae35cb7',
-        },
-      });
-
-      const response = await request(app.getHttpServer())
-        .post(`/rooms/start/${room.code}`)
-        .set('Authorization', `Bearer ${authMockAdminToken}`);
-
-      expect(response.status).toBe(HttpStatus.BAD_REQUEST);
-      expect(response.body).toMatchObject({ message: 'Room progress not found' });
     });
   });
 

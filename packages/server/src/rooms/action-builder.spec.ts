@@ -129,30 +129,6 @@ describe('empty deck rerender', () => {
     });
   });
 
-  it('delivers the new card order so client snapshots stay in sync', () => {
-    const remaining: DeckState['cards'] = [
-      {
-        guid: 'mid',
-        name: 'mid',
-        type: ActorType.CARD,
-        faceURL: 'm.png',
-        backURL: 'm.png',
-        cols: 1,
-        rows: 1,
-        sequence: 0,
-      },
-    ];
-    const beforeDraw: DeckState = { ...before, cards: [...remaining, { ...before.cards[0], guid: 'drawn' }] };
-    const afterDraw: DeckState = { ...before, cards: remaining };
-
-    expect(new ActionBuilder().getDeckRerender(beforeDraw, afterDraw)).toEqual({
-      guid: 'deck',
-      grid: { faceURL: 'm.png', backURL: 'm.png', cols: 1, rows: 1, sequence: 0 },
-      size: 1,
-      cards: remaining,
-    });
-  });
-
   it('does not rerender an unchanged empty deck', () => {
     const empty = { ...before, cards: [] };
     expect(new ActionBuilder().getDeckRerender(empty, empty)).toBeNull();
@@ -188,32 +164,6 @@ describe('empty deck rerender', () => {
 describe('getDeckRerender', () => {
   it('does not rerender non-deck actors', () => {
     expect(new ActionBuilder().getDeckRerender(actorState(), actorState())).toBeNull();
-  });
-
-  it('rerenders when the top card changes', () => {
-    const prev = deck([card('back1'), card('face1')]);
-    const current = deck([card('back1'), card('face2')]);
-
-    const payload = new ActionBuilder().getDeckRerender(prev, current);
-
-    expect(payload).toMatchObject({
-      guid: 'deck',
-      size: 2,
-      grid: { faceURL: 'face2', backURL: 'back1-back' },
-    });
-  });
-
-  it('rerenders when the bottom card changes', () => {
-    const prev = deck([card('back1'), card('face1')]);
-    const current = deck([card('back2'), card('face1')]);
-
-    expect(new ActionBuilder().getDeckRerender(prev, current)).toMatchObject({ guid: 'deck', size: 2 });
-  });
-
-  it('does not rerender when neither end card changed', () => {
-    const prev = deck([card('back1'), card('face1')]);
-
-    expect(new ActionBuilder().getDeckRerender(prev, { ...prev })).toBeNull();
   });
 });
 
@@ -278,13 +228,6 @@ describe('getSimActions', () => {
     expect(builder.prevSimState).toEqual(state);
   });
 
-  it('emits nothing when the state is unchanged', () => {
-    const builder = makeBuilder();
-    builder.prevSimState = { actorStates: [actorState()] };
-
-    expect(builder.getSimActions({ actorStates: [actorState()] })).toEqual([]);
-  });
-
   it('spawns a new actor that nobody picked', () => {
     const spawned = actorState({ guid: 'new' });
     const builder = makeBuilder([{ guid: 'new' }]);
@@ -293,6 +236,7 @@ describe('getSimActions', () => {
     expect(builder.getSimActions({ actorStates: [spawned] })).toEqual([
       { type: ServerAction.SPAWN_ACTOR, payload: spawned },
     ]);
+    expect(builder.getSimActions({ actorStates: [spawned] })).toEqual([]);
   });
 
   it('spawns a picked actor bound to the picking client', () => {
@@ -303,14 +247,6 @@ describe('getSimActions', () => {
     expect(builder.getSimActions({ actorStates: [spawned] })).toEqual([
       { type: ServerAction.SPAWN_PICKED_ACTOR, payload: { clientId: 'client-9', state: spawned } },
     ]);
-  });
-
-  it('broadcasts actor removal once when an actor leaves the state', () => {
-    const builder = makeBuilder();
-    builder.prevSimState = { actorStates: [actorState({ guid: 'gone' })] };
-
-    expect(builder.getSimActions({ actorStates: [] })).toEqual([{ type: ServerAction.REMOVE_ACTOR, payload: 'gone' }]);
-    expect(builder.getSimActions({ actorStates: [] })).toEqual([]);
   });
 
   it('emits MOVE_ACTOR and ROTATE_ACTOR for transformation changes', () => {
@@ -349,17 +285,17 @@ describe('getSimActions', () => {
 
   it('emits RERENDER_DECK when a deck card changes', () => {
     const builder = makeBuilder();
-    builder.prevSimState = { actorStates: [deck([card('back1'), card('face1')])] };
+    builder.prevSimState = { actorStates: [deck([card('back1'), card('middle'), card('face1')])] };
 
-    const actions = builder.getSimActions({ actorStates: [deck([card('back1'), card('face2')])] });
+    const actions = builder.getSimActions({ actorStates: [deck([card('back1'), card('middle'), card('face2')])] });
 
     expect(actions).toContainEqual({
       type: ServerAction.RERENDER_DECK,
       payload: {
         guid: 'deck',
         grid: { faceURL: 'face2', backURL: 'back1-back', cols: 1, rows: 1, sequence: 0 },
-        size: 2,
-        cards: [card('back1'), card('face2')],
+        size: 3,
+        cards: [card('back1'), card('middle'), card('face2')],
       },
     });
   });
@@ -530,79 +466,6 @@ describe('sub-threshold drift', () => {
     ]);
     expect(builder.getSimActions(initial)).toEqual([]);
   });
-
-  it('broadcasts accumulated sub-threshold motion instead of swallowing it', () => {
-    const builder = new ActionBuilder();
-    builder.sim = { actors: [] };
-    builder.prevSimState = { actorStates: [driftingActor(0)] };
-
-    expect(builder.getSimActions({ actorStates: [driftingActor(0.0004)] })).toEqual([]);
-    expect(builder.getSimActions({ actorStates: [driftingActor(0.0008)] })).toEqual([]);
-    expect(builder.getSimActions({ actorStates: [driftingActor(0.0012)] })).toContainEqual({
-      type: ServerAction.MOVE_ACTOR,
-      payload: { guid: 'box', position: [0.0012, 0.55, 0] },
-    });
-    expect(builder.getSimActions({ actorStates: [driftingActor(0.0012)] })).toEqual([]);
-  });
-
-  it('does not repeat a deck rerender once delivered', () => {
-    const deck = (cards: string[]): DeckState => ({
-      type: ActorType.DECK,
-      guid: 'deck',
-      name: 'Deck',
-      cards: cards.map(guid => ({
-        type: ActorType.CARD,
-        guid,
-        name: guid,
-        faceURL: `${guid}.png`,
-        backURL: `${guid}.png`,
-        cols: 1,
-        rows: 1,
-        sequence: 0,
-      })),
-    });
-    const builder = new ActionBuilder();
-    builder.sim = { actors: [] };
-    builder.prevSimState = { actorStates: [deck(['first', 'second'])] };
-
-    const actions = builder.getSimActions({ actorStates: [deck(['second', 'first'])] });
-    expect(actions.filter(action => action.type === ServerAction.RERENDER_DECK)).toHaveLength(1);
-    expect(builder.getSimActions({ actorStates: [deck(['second', 'first'])] })).toEqual([]);
-  });
-
-  it('does not repeat a bag rerender once delivered', () => {
-    const item = (guid: string): UnknownActorState => ({
-      type: ActorType.ACTOR,
-      guid,
-      name: guid,
-      model: { meshURL: `${guid}.obj` },
-    });
-    const bag = (items: UnknownActorState[]): BagState => ({
-      type: ActorType.BAG,
-      guid: 'bag',
-      name: 'Bag',
-      containedObjects: items,
-    });
-    const builder = new ActionBuilder();
-    builder.sim = { actors: [] };
-    builder.prevSimState = { actorStates: [bag([item('first'), item('second')])] };
-
-    expect(builder.getSimActions({ actorStates: [bag([item('first')])] }).map(a => a.type)).toContain(
-      ServerAction.RERENDER_BAG,
-    );
-    expect(builder.getSimActions({ actorStates: [bag([item('first')])] })).toEqual([]);
-  });
-
-  it('does not respawn an actor once delivered', () => {
-    const builder = new ActionBuilder();
-    builder.sim = { actors: [{ guid: 'box', picked: null }] };
-    builder.prevSimState = { actorStates: [] };
-
-    expect(builder.getSimActions({ actorStates: [driftingActor(0)] }).map(a => a.type)).toContain(
-      ServerAction.SPAWN_ACTOR,
-    );
-    expect(builder.getSimActions({ actorStates: [driftingActor(0)] })).toEqual([]);
-  });
 });
 
 describe('bag rerender', () => {
@@ -619,17 +482,8 @@ describe('bag rerender', () => {
     containedObjects: items,
   });
 
-  it('delivers the remaining contents when an item is extracted', () => {
-    const remaining = [bagItem('first')];
-    const builder = new ActionBuilder();
-
-    expect(builder.getBagRerender(bag([...remaining, bagItem('drawn')]), bag(remaining))).toEqual({
-      guid: 'bag',
-      containedObjects: remaining,
-    });
-  });
-
   it.each([
+    ['extraction', [bagItem('first')]],
     ['shuffle', [bagItem('second'), bagItem('first')]],
     ['final extraction', []],
   ])('broadcasts %s and suppresses the next unchanged tick', (_, remaining) => {

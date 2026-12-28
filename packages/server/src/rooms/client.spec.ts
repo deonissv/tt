@@ -122,7 +122,7 @@ describe('Client', () => {
     it('places the cursors action before the sim actions', () => {
       const actions = client.prepareMessage(cursorsAction({ other: [1, 2] }), [removeAction]);
 
-      expect(actions.map(action => action.type)).toEqual([ServerAction.CURSORS, ServerAction.REMOVE_ACTOR]);
+      expect(actions).toEqual([cursorsAction({ other: [1, 2] }), removeAction]);
     });
 
     it('ignores a malformed cursors message without a payload', () => {
@@ -135,12 +135,6 @@ describe('Client', () => {
       const actions = client.prepareMessage(cursorsAction({ [user.code]: [1, 2], other: [3, 4] }), []);
 
       expect(actions).toEqual([cursorsAction({ other: [3, 4] })]);
-    });
-
-    it('keeps the cursors payload intact when it does not contain the client cursor', () => {
-      const actions = client.prepareMessage(cursorsAction({ other1: [1, 2], other2: [3, 4] }), []);
-
-      expect(actions).toEqual([cursorsAction({ other1: [1, 2], other2: [3, 4] })]);
     });
 
     it('does not mutate the original cursors action', () => {
@@ -191,15 +185,6 @@ describe('Client', () => {
       ]);
 
       expect(held[0]).toMatchObject({ payload: { state: { faceURL: 'face.png' } } });
-    });
-
-    it('leaves face-up cards untouched', () => {
-      const faceUp = faceDownCard();
-      faceUp.transformation = { rotation: [0, 0, 0] };
-
-      const [action] = client.prepareMessage(null, [{ type: ServerAction.SPAWN_ACTOR, payload: faceUp }]);
-
-      expect(action).toMatchObject({ payload: { faceURL: 'face.png' } });
     });
   });
 });

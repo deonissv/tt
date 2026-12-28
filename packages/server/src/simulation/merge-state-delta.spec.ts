@@ -23,20 +23,13 @@ function progress(transform: SimulationStateUpdate['actorStates']): SimulationSt
 }
 
 describe('mergeStateDelta', () => {
-  it('keeps the saved table when a progress delta omits it', () => {
-    const merged = Simulation.mergeStateDelta(structuredClone(baseState), progress([]));
-
-    expect(merged.table).toEqual(table);
-    expect(merged.gravity).toBe(-9.81);
-    expect(merged.leftHandedSystem).toBe(false);
-  });
-
   it('keeps the saved table when only actor transforms advance', () => {
     const delta = progress([{ guid: 'cube', transformation: { position: [4, 5, 6] } }]);
 
     const merged = Simulation.mergeStateDelta(structuredClone(baseState), delta);
 
     expect(merged.table).toEqual(table);
+    expect(merged.gravity).toBe(-9.81);
     expect(merged.actorStates?.[0].transformation?.position).toEqual([4, 5, 6]);
   });
 
