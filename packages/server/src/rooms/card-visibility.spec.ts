@@ -37,19 +37,20 @@ describe('cardIsFaceDown', () => {
 });
 
 describe('redactCardFace', () => {
-  it('hides atlas coordinates as well as the face image', () => {
+  it.each([null, 'owner'])('hides the face image and atlas coordinates from a guest when held by %s', holder => {
     const hidden = redactCardFace(
       { ...card([Math.PI, 0, 0]), cols: 10, rows: 7, sequence: 42, faceAspectRatio: 0.7 },
       'guest',
-      null,
+      holder,
     );
-    expect(hidden).toMatchObject({ faceURL: 'back.png', cols: 1, rows: 1, sequence: 0, faceAspectRatio: 0.7 });
-  });
-  it('substitutes the back texture for a face-down card a client does not hold', () => {
-    const redacted = redactCardFace(card([Math.PI, 0, 0]), 'guest', 'owner') as CardState;
-
-    expect(redacted.faceURL).toBe('back.png');
-    expect(redacted.backURL).toBe('back.png');
+    expect(hidden).toMatchObject({
+      faceURL: 'back.png',
+      backURL: 'back.png',
+      cols: 1,
+      rows: 1,
+      sequence: 0,
+      faceAspectRatio: 0.7,
+    });
   });
 
   it('leaves the holder and face-up cards untouched', () => {

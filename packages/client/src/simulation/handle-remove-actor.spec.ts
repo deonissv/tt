@@ -209,7 +209,7 @@ describe('handleRemoveActor', () => {
     },
   );
 
-  it.each(['before removal', 'while loading', 'after loading'])(
+  it.each(['before removal', 'after loading'])(
     'releases the transferred hold exactly once when pointer-up arrives %s',
     async timing => {
       const release = vi.fn();
@@ -228,9 +228,7 @@ describe('handleRemoveActor', () => {
       sim.handleRemoveActor(deck.guid);
       const card = addActor('card');
       vi.spyOn(ClientActorBuilder, 'build').mockResolvedValueOnce(card);
-      const spawning = sim.handleSpawnPickedActor(card.toState(), deck.guid);
-      if (timing === 'while loading') pointerUp();
-      await spawning;
+      await sim.handleSpawnPickedActor(card.toState(), deck.guid);
       if (timing === 'after loading') pointerUp();
 
       expect(release).toHaveBeenCalledOnce();

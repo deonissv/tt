@@ -34,7 +34,7 @@ describe('FileLoaderService', () => {
     }
   });
 
-  it('should successfully load and cache a file', async () => {
+  it('should load a file once and serve later requests from the cache', async () => {
     const url = 'http://example.com/file.obj';
     const arrayBuffer = new ArrayBuffer(8);
     const b64 = 'data:;base64,AAAAAAAAAAA=';
@@ -47,37 +47,9 @@ describe('FileLoaderService', () => {
     vi.spyOn(MimeResolver, 'getMime').mockReturnValue(MimeType.OBJ);
 
     const result = await service.load(url);
-
     expect(result).toMatchObject({ url: b64, mime: MimeType.OBJ });
     expect(result?.invalidate).toBeTypeOf('function');
-    expect(global.fetch).toHaveBeenCalledTimes(1);
-    expect(service.Assets.has(url)).toBe(true);
-  });
-
-  it('should throw an error when the file cannot be fetched', async () => {
-    const url = 'http://example.com/file.obj';
-
-    global.fetch = vi.fn().mockRejectedValue(new Error('Network error'));
-
-    await expect(service.load(url)).rejects.toThrow(`Failed to load file: ${url}`);
-    expect(global.fetch).toHaveBeenCalledTimes(5);
-    expect(service.Assets.has(url)).toBe(false);
-  });
-
-  it('should use the cache for subsequent requests', async () => {
-    const url = 'http://example.com/file.obj';
-    const arrayBuffer = new ArrayBuffer(8);
-
-    global.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      arrayBuffer: vi.fn().mockResolvedValue(arrayBuffer),
-    });
-
-    vi.spyOn(MimeResolver, 'getMime').mockReturnValue(MimeType.OBJ);
-
-    await service.load(url);
-    await service.load(url);
-
+    await expect(service.load(url)).resolves.toBe(result);
     expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(service.Assets.has(url)).toBe(true);
   });
@@ -126,7 +98,7 @@ describe('FileLoaderService', () => {
     }
   });
 
-  it('should retry fetching the file up to the maximum attempts', async () => {
+  it('should retry up to the maximum attempts, then throw without caching the failure', async () => {
     const url = 'http://example.com/file.obj';
 
     global.fetch = vi.fn().mockRejectedValue(new Error('Network error'));
@@ -155,14 +127,5 @@ describe('FileLoaderService', () => {
       vi.unstubAllGlobals();
       vi.useRealTimers();
     }
-  });
-
-  it('should delete the cache entry if fetching fails', async () => {
-    const url = 'http://example.com/file.obj';
-
-    global.fetch = vi.fn().mockRejectedValue(new Error('Network error'));
-
-    await expect(service.load(url)).rejects.toThrow(`Failed to load file: ${url}`);
-    expect(service.Assets.has(url)).toBe(false);
   });
 });

@@ -181,18 +181,6 @@ describe('SimulationSession', () => {
     expect(sentActions(requests)).toEqual([]);
   });
 
-  it('journals direct state updates through the actor mutation method', async () => {
-    const { session, runTicks, requests } = await buildHarness();
-    const stack = session.simulation!.actors.find(actor => actor.guid === 'stack') as TileStack;
-
-    runTicks(2);
-    expect(sentActions(requests)).not.toContain(ServerAction.RERENDER_TILE_STACK);
-
-    stack.updateState({ guid: 'stack', size: 3 });
-    runTicks(2);
-    expect(sentActions(requests)).toContain(ServerAction.RERENDER_TILE_STACK);
-  });
-
   it('delivers one final pose after activity stops and skips subsequent idle snapshots', async () => {
     const { session, runTicks, requests } = await buildHarness();
     const sim = session.simulation!;

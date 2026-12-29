@@ -194,7 +194,7 @@ describe('card/deck lifecycle', () => {
     expect(released.includes(grouped.body.shape!)).toBe(false);
   });
 
-  it.each([1, 2])('releases the final deck shape when the draw count is %i for a two-card deck', async count => {
+  it.each([1, 2])('removes a two-card deck and its final shape after %i overlapping draws', async count => {
     const source = deck(['a', 'b']);
     vi.spyOn(ServerActorBuilder, 'build').mockImplementation(state => Promise.resolve(single(state.guid, 2)));
     const draws = Array.from({ length: count }, (_, index) => source.pickItem(String(index), 1));
@@ -202,12 +202,14 @@ describe('card/deck lifecycle', () => {
     // still owned by the deck, separately from any shape replaced by resizing.
     const dispose = vi.spyOn(source.body.shape!, 'dispose');
 
-    await Promise.all(draws);
+    const drawn = await Promise.all(draws);
 
     expect(source.isDisposed()).toBe(true);
-    expect(source.scene.actors).toHaveLength(2);
+    expect(drawn.map(actor => actor?.guid)).toEqual(['b', 'a'].slice(0, count));
+    expect(source.scene.actors.map(actor => actor.guid).sort()).toEqual(['a', 'b']);
     expect(source.scene.actors.every(actor => actor instanceof Card)).toBe(true);
     expect(dispose).toHaveBeenCalledOnce();
+    await expect(source.pickItem('0', 1)).resolves.toBeNull();
   });
 
   it('detaches physics observers when grouping disposes the original actors', async () => {
@@ -340,15 +342,5 @@ describe('card/deck lifecycle', () => {
     await first;
     expect(source.toState().cards.map(card => card.guid)).toEqual(['a', 'b', 'c']);
     expect(source.isDisposed()).toBe(false);
-  });
-
-  it('removes an empty deck after overlapping successful draws and ignores stale draws', async () => {
-    const source = deck(['a', 'b']);
-    vi.spyOn(ServerActorBuilder, 'build').mockImplementation(state => Promise.resolve(single(state.guid, 2)));
-    const drawn = await Promise.all([source.pickItem('one', 1), source.pickItem('two', 1)]);
-    expect(source.isDisposed()).toBe(true);
-    expect(drawn.map(card => card?.guid).sort()).toEqual(['a', 'b']);
-    expect(source.scene.actors).toHaveLength(2);
-    await expect(source.pickItem('one', 1)).resolves.toBeNull();
   });
 });

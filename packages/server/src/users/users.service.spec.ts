@@ -59,10 +59,6 @@ describe('UsersService', () => {
     vi.restoreAllMocks();
   });
 
-  it('should be defined', () => {
-    expect(usersService).toBeDefined();
-  });
-
   describe('create', () => {
     it('should create a user', async () => {
       vi.spyOn(bcrypt, 'hash').mockImplementation(() => Promise.resolve('passwordHash'));

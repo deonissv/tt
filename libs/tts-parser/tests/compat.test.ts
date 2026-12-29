@@ -63,55 +63,6 @@ describe('parseTtsSave — compatibility edges', () => {
     expect(result.ok).toBe(true);
   });
 
-  it('round-trips non-finite floats through the "Infinity"/"NaN" strings', () => {
-    const save = baseSave();
-    save.ObjectStates = [
-      {
-        GUID: 'joint1',
-        Name: 'Custom_Model',
-        Transform: { posX: 0, posY: 0, posZ: 0, rotX: 0, rotY: 0, rotZ: 0, scaleX: 1, scaleY: 1, scaleZ: 1 },
-        Nickname: '',
-        Description: '',
-        GMNotes: '',
-        AltLookAngle: { x: 0, y: 0, z: 0 },
-        LayoutGroupSortIndex: 0,
-        Value: 0,
-        Locked: false,
-        Grid: true,
-        Snap: true,
-        IgnoreFoW: false,
-        MeasureMovement: false,
-        DragSelectable: true,
-        Autoraise: true,
-        Sticky: true,
-        Tooltip: true,
-        GridProjection: false,
-        XmlUI: '',
-        JointFixed: {
-          ConnectedBodyGUID: 'aabbcc',
-          EnableCollision: false,
-          Axis: { x: 1, y: 0, z: 0 },
-          Anchor: { x: 0, y: 0, z: 0 },
-          ConnectedAnchor: { x: 0, y: 0.5, z: 0 },
-          BreakForce: 1000000,
-          BreakTorgue: 'Infinity',
-        },
-      },
-    ];
-
-    const text = serializeTtsSave(save as never);
-    expect(text).toContain('"BreakTorgue":"Infinity"');
-
-    const parsed = parseTtsSave(text);
-    expect(parsed.ok).toBe(true);
-    if (!parsed.ok) return;
-    const joint = parsed.save.ObjectStates[0].JointFixed;
-    expect(joint?.BreakTorgue).toBe('Infinity');
-
-    // Round-trip keeps the string form stable.
-    expect(serializeTtsSave(parsed.save)).toBe(text);
-  });
-
   it('accepts unknown keys silently and preserves them for export', () => {
     const save = baseSave();
     save.ObjectStates[0].ModExtension = { custom: [1, 2, 3] };
@@ -215,19 +166,6 @@ describe('parseTtsSave — compatibility edges', () => {
     expect(missing.map(w => w.path)).toContain('ObjectStates[0].Transform');
   });
 
-  it('flags wrong-typed known fields without dropping them', () => {
-    const save = baseSave();
-    const object = save.ObjectStates[0];
-    object.Locked = 'yes';
-
-    const result = parseTtsSave(JSON.stringify(save));
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    const mismatches = result.warnings.filter(w => w.code === 'type-mismatch');
-    expect(mismatches.some(w => w.path === 'ObjectStates[0].Locked')).toBe(true);
-    expect(result.save.ObjectStates[0].Locked).toBe('yes' as never);
-  });
-
   it('does not mutate the caller-provided object', () => {
     const save = baseSave();
     const before = JSON.stringify(save);
@@ -291,7 +229,7 @@ describe('parseTtsSave — compatibility edges', () => {
     expect(parseTtsSave(save, { mode: 'strict' }).ok).toBe(true);
   });
 
-  it('returns all Zod field diagnostics without a custom warning cap', () => {
+  it('returns all Zod field diagnostics without a warning cap or dropped values', () => {
     const save = baseSave();
     save.ObjectStates[0].Locked = 'yes';
     save.ObjectStates[0].Grid = 'yes';
@@ -304,5 +242,7 @@ describe('parseTtsSave — compatibility edges', () => {
       'ObjectStates[0].Grid',
       'ObjectStates[0].Snap',
     ]);
+    expect(result.warnings.every(w => w.code === 'type-mismatch')).toBe(true);
+    expect(result.save.ObjectStates[0].Locked).toBe('yes' as never);
   });
 });

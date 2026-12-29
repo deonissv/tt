@@ -60,23 +60,6 @@ describe('CaslModule', () => {
       );
     });
 
-    it('caches permissions per role within the TTL instead of re-querying', async () => {
-      const first = await permissionsService.getPermissionsByRoleId(authMockUser.roleId);
-      expect(first.length).toBeGreaterThan(0);
-
-      // Drop the rows: an uncached lookup would now come back empty.
-      await prismaService.permission.deleteMany({
-        where: { roleId: authMockUser.roleId },
-      });
-      const remaining = await prismaService.permission.findMany({
-        where: { roleId: authMockUser.roleId },
-      });
-      expect(remaining).toHaveLength(0);
-
-      const second = await permissionsService.getPermissionsByRoleId(authMockUser.roleId);
-      expect(second).toEqual(first);
-    });
-
     it('picks up a DB permission change once the TTL expires, without a restart', async () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       try {

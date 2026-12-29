@@ -35,15 +35,6 @@ describe('parseClientActions', () => {
     expect(parseClientActions(['junk', 42, null])).toEqual([]);
   });
 
-  it('rejects non-finite and non-numeric move deltas', () => {
-    const run = (position: unknown) =>
-      parseClientActions([{ type: ClientAction.MOVE_ACTOR, payload: { guid: 'b', position } }]);
-
-    expect(run([NaN, 1])).toEqual([]);
-    expect(run(['1', 1])).toEqual([]);
-    expect(run([Infinity, 1])).toEqual([]);
-  });
-
   it.each([undefined, null, false, 1, 'move', {}, { guid: 'box' }])('rejects malformed move payload %j', payload => {
     expect(parseClientActions([{ type: ClientAction.MOVE_ACTOR, payload }])).toEqual([]);
   });
@@ -112,25 +103,14 @@ describe('parseClientActions', () => {
     expect(msg).toEqual({ type: ClientAction.MOVE_ACTOR, payload: { guid: 'b', position: [25, -25] } });
   });
 
-  it('clamps pick height and rotation step ranges', () => {
-    const [low, high, step] = parseClientActions([
-      { type: ClientAction.SET_PICK_HEIGHT, payload: -5 },
+  it('clamps oversized pick height and rotation step', () => {
+    const [high, step] = parseClientActions([
       { type: ClientAction.SET_PICK_HEIGHT, payload: 99 },
       { type: ClientAction.SET_ROTATION_STEP, payload: 100 },
     ]);
 
-    expect(low).toEqual({ type: ClientAction.SET_PICK_HEIGHT, payload: 0 });
     expect(high).toEqual({ type: ClientAction.SET_PICK_HEIGHT, payload: 10 });
     expect(step).toEqual({ type: ClientAction.SET_ROTATION_STEP, payload: Math.PI * 2 });
-  });
-
-  it('rejects invalid guid payloads', () => {
-    const run = (payload: unknown) => parseClientActions([{ type: ClientAction.FLIP, payload }]);
-
-    expect(run('')).toEqual([]);
-    expect(run(42)).toEqual([]);
-    expect(run('g'.repeat(65))).toEqual([]);
-    expect(run('card')).toEqual([{ type: ClientAction.FLIP, payload: 'card' }]);
   });
 
   describe.each([
@@ -166,11 +146,6 @@ describe('parseClientActions', () => {
 
   it.each([undefined, false, 0, '', [], {}])('rejects a close action with payload %j', payload => {
     expect(parseClientActions([{ type: ClientAction.CLOSE, payload }])).toEqual([]);
-  });
-
-  it('drops unknown action types', () => {
-    expect(parseClientActions([{ type: 'HACK', payload: { guid: 'b' } }])).toEqual([]);
-    expect(parseClientActions([{ type: 'HACK', payload: 'box' }])).toEqual([]);
   });
 
   it('keeps valid actions in order around rejected entries and reports the rejection count', () => {

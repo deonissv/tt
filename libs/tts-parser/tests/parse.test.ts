@@ -10,17 +10,11 @@ const DEMO_TEXTS: [string, string][] = [
 ];
 
 describe('parseTtsSave — real TTS saves', () => {
-  it.each(DEMO_TEXTS)('%s parses', (_name, text) => {
-    const result = parseTtsSave(text);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.save.ObjectStates.length).toBeGreaterThan(0);
-  });
-
   it.each(DEMO_TEXTS)('%s round-trips losslessly', (_name, text) => {
     const first = parseTtsSave(text);
     expect(first.ok).toBe(true);
     if (!first.ok) return;
+    expect(first.save.ObjectStates.length).toBeGreaterThan(0);
 
     const text2 = serializeTtsSave(first.save);
     const second = parseTtsSave(text2);

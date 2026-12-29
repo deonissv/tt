@@ -56,15 +56,7 @@ describe('TTSParser - parseBag', () => {
     expect(result).toMatchObject(expected);
   });
 
-  it('marks Infinite_Bag saves as never-depleting containers', () => {
-    const result = TTSParser.parseBag(DEMO.INFINITE_BAG);
-
-    expect(result?.type).toBe(ActorType.BAG);
-    expect(result?.infinite).toBe(true);
-    expect(result?.containedObjects).toHaveLength(1);
-  });
-
-  it.each(['Bag', 'Custom_Model_Bag'])('leaves ordinary %s saves finite', Name => {
+  it.each(['Bag', 'Custom_Model_Bag', 'Custom_Infinite_Bag'])('leaves %s saves finite', Name => {
     const result = TTSParser.parseBag({ ...DEMO.BAG, Name });
 
     expect(result?.infinite).toBeUndefined();
@@ -88,10 +80,6 @@ describe('TTSParser - parseBag', () => {
       expect(typeof bag.containedObjects[0].guid).toBe('string');
     },
   );
-
-  it('does not treat an incidental infinite substring as the save prefix', () => {
-    expect(TTSParser.parseBag({ ...DEMO.BAG, Name: 'Custom_Infinite_Bag' })?.infinite).toBeUndefined();
-  });
 
   it('preserves nested container variants as templates', () => {
     const result = TTSParser.parseBag({

@@ -37,193 +37,51 @@ describe('CaslAbilityFactory', () => {
     });
   });
 
-  describe('should be defined', () => {
-    it('for admin', () => {
-      expect(new CaslAbilityFactory(permissionsServiceMock)?.createForUser(admin)).toBeDefined();
-    });
+  const abilityFor = (requestUser: UserWithPermissions) =>
+    new CaslAbilityFactory(permissionsServiceMock).createForUser(requestUser);
 
-    it('for user', () => {
-      expect(new CaslAbilityFactory(permissionsServiceMock)?.createForUser(user)).toBeDefined();
-    });
-  });
+  const gameBy = (authorId: number) =>
+    subject('Game', {
+      gameId: 1,
+      code: 'code',
+      name: 'name',
+      description: 'description',
+      bannerUrl: 'bannerUrl',
+      authorId,
+      createdAt: new Date(),
+      deletedAt: new Date(),
+    } satisfies Game);
 
-  describe('Games resource', () => {
-    describe('Admin role', () => {
-      it('should allow managing Game', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(admin);
-        expect(ability.can('manage', 'Game')).toBeTruthy();
-      });
-    });
+  const roomBy = (authorId: number) =>
+    subject('Room', {
+      roomId: 1,
+      code: 'code',
+      authorId,
+      savingDelay: 1,
+      stateTickDelay: 1,
+      type: 1,
+    } satisfies Room);
 
-    describe('User role', () => {
-      it('should allow creating Game', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('create', 'Game')).toBeTruthy();
-      });
-
-      it('should allow reading Game', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('read', 'Game')).toBeTruthy();
-      });
-
-      it('should allow updating own Game', () => {
-        const game: Game = {
-          gameId: 1,
-          code: 'code',
-          name: 'name',
-          description: 'description',
-          bannerUrl: 'bannerUrl',
-          authorId: user.userId,
-          createdAt: new Date(),
-          deletedAt: new Date(),
-        };
-
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('update', subject('Game', game))).toBeTruthy();
-      });
-
-      it('should allow deleting own Game', () => {
-        const game: Game = {
-          gameId: 1,
-          code: 'code',
-          name: 'name',
-          description: 'description',
-          bannerUrl: 'bannerUrl',
-          authorId: user.userId,
-          createdAt: new Date(),
-          deletedAt: new Date(),
-        };
-
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('delete', subject('Game', game))).toBeTruthy();
-      });
-
-      it('should forbid updating not owning Game ', () => {
-        const game: Game = {
-          gameId: 1,
-          code: 'code',
-          name: 'name',
-          description: 'description',
-          bannerUrl: 'bannerUrl',
-          authorId: ++user.userId,
-          createdAt: new Date(),
-          deletedAt: new Date(),
-        };
-
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('update', subject('Game', game))).toBeTruthy();
-      });
-
-      it('should forbid deleting not owning Game ', () => {
-        const game: Game = {
-          gameId: 1,
-          code: 'code',
-          name: 'name',
-          description: 'description',
-          bannerUrl: 'bannerUrl',
-          authorId: ++user.userId,
-          createdAt: new Date(),
-          deletedAt: new Date(),
-        };
-
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('delete', subject('Game', game))).toBeTruthy();
-      });
-    });
-
-    describe('Guest role', () => {
-      it('should allow reading Game', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(guest);
-        expect(ability.can('read', 'Game')).toBeTruthy();
-      });
+  describe.each(['Game', 'User', 'Room'] as const)('%s resource', resource => {
+    it('should let an admin manage, a user create and read, and a guest read', () => {
+      expect(abilityFor(admin).can('manage', resource)).toBe(true);
+      expect(abilityFor(user).can('create', resource)).toBe(true);
+      expect(abilityFor(user).can('read', resource)).toBe(true);
+      expect(abilityFor(guest).can('read', resource)).toBe(true);
     });
   });
 
-  describe('Users resource', () => {
-    describe('Admin role', () => {
-      it('should allow managing User', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(admin);
-        expect(ability.can('manage', 'User')).toBeTruthy();
-      });
-    });
-
-    describe('User role', () => {
-      it('should allow creating User', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('create', 'User')).toBeTruthy();
-      });
-      it('should allow reading User', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('read', 'User')).toBeTruthy();
-      });
-      it('should allow updating self', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('update', subject('User', user))).toBeTruthy();
-      });
-      it('should allow deleting self', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('delete', subject('User', user))).toBeTruthy();
-      });
-    });
-
-    describe('Guest role', () => {
-      it('should allow reading User', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(guest);
-        expect(ability.can('read', 'User')).toBeTruthy();
-      });
-    });
+  it.each(['update', 'delete'] as const)('should let a user %s only their own Game', action => {
+    expect(abilityFor(user).can(action, gameBy(user.userId))).toBe(true);
+    expect(abilityFor(user).can(action, gameBy(user.userId + 1))).toBe(false);
   });
 
-  describe('Rooms resource', () => {
-    describe('Admin role', () => {
-      it('should allow managing Room', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(admin);
-        expect(ability.can('manage', 'Room')).toBeTruthy();
-      });
-    });
+  it.each(['update', 'delete'] as const)('should let a user %s themselves', action => {
+    expect(abilityFor(user).can(action, subject('User', { ...user }))).toBe(true);
+  });
 
-    describe('User role', () => {
-      it('should allow creating Room', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('create', 'Room')).toBeTruthy();
-      });
-      it('should allow reading Room', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('read', 'Room')).toBeTruthy();
-      });
-      it('should allow deleting own Room', () => {
-        const room: Room = {
-          roomId: 1,
-          code: 'code',
-          authorId: user.userId,
-          savingDelay: 1,
-          stateTickDelay: 1,
-          type: 1,
-        };
-
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('delete', subject('Room', room))).toBeTruthy();
-      });
-      it('should allow deleting not own Room', () => {
-        const room: Room = {
-          roomId: 1,
-          code: 'code',
-          authorId: user.userId + 9,
-          savingDelay: 1,
-          stateTickDelay: 1,
-          type: 1,
-        };
-
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(user);
-        expect(ability.can('delete', subject('Room', room))).toBeFalsy();
-      });
-    });
-
-    describe('Guest role', () => {
-      it('should allow reading Room', () => {
-        const ability = new CaslAbilityFactory(permissionsServiceMock).createForUser(guest);
-        expect(ability.can('read', 'Room')).toBeTruthy();
-      });
-    });
+  it('should let a user delete only their own Room', () => {
+    expect(abilityFor(user).can('delete', roomBy(user.userId))).toBe(true);
+    expect(abilityFor(user).can('delete', roomBy(user.userId + 1))).toBe(false);
   });
 });

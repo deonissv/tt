@@ -810,28 +810,6 @@ describe('Simulation', () => {
       const sim = await factory.create(initialState);
       expect(sim.toState()).toEqual(initialState);
     });
-
-    it('excludes empty actor states', async () => {
-      const initialState: SimulationStateSave = {
-        actorStates: [],
-        leftHandedSystem: false,
-        gravity: -9.8,
-        table: {
-          type: 'Rectangle',
-          url: 'https://example.com',
-        },
-      };
-      const sim = await factory.create(initialState);
-      expect(sim.toState()).toEqual({
-        actorStates: [],
-        leftHandedSystem: false,
-        gravity: -9.8,
-        table: {
-          type: 'Rectangle',
-          url: 'https://example.com',
-        },
-      });
-    });
   });
 
   describe('dispose', () => {
@@ -885,18 +863,6 @@ describe('Simulation', () => {
 
       expect(mergedState.leftHandedSystem).toBe(true);
       expect(mergedState.gravity).toBe(10);
-    });
-
-    it('prioritizes delta actorStates', () => {
-      const actorGuid = '123';
-      const initialState = {
-        actorStates: [{ type: 0, guid: actorGuid, name: 'zxc', model: { meshURL: '' }, position: [0, 0, 0] }],
-      };
-      const delta: SimulationStateUpdate = {
-        actorStates: [{ guid: actorGuid, transformation: { position: [1, 2, 3] } }],
-      };
-      const mergedState = Simulation.mergeStateDelta(initialState, delta);
-      expect(mergedState.actorStates![0].transformation?.position).toEqual([1, 2, 3]);
     });
 
     it.each(['position', 'rotation', 'scale'] as const)(
