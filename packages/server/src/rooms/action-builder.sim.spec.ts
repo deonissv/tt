@@ -1,11 +1,10 @@
-import { CreateBox, Logger, Mesh } from '@babylonjs/core';
+import { CreateBox, Logger } from '@babylonjs/core';
 import type { MsgMap } from '@tt/actions';
 import { ServerAction } from '@tt/actions';
 import { ActorType } from '@tt/states';
 import { wait } from '@tt/utils';
 import { getPhSim } from '../../test/testUtils';
-import { Card, Deck, ServerBase } from '../simulation/actors';
-import { ServerActorBuilder } from '../simulation/serverActorBuilder';
+import { ServerBase } from '../simulation/actors';
 import type { Simulation } from '../simulation/simulation';
 import { initHavok } from '../utils';
 import { ActionBuilder } from './action-builder';
@@ -108,63 +107,5 @@ describe('getSimActions', () => {
     expect(x).toBeCloseTo(3);
     expect(y).toBeCloseTo(0.55);
     expect(z).toBeCloseTo(0);
-  });
-
-  it('broadcasts deck removal and both cards when drawing from a two-card deck', async () => {
-    vi.spyOn(ServerActorBuilder, 'buildCard').mockImplementation(state => {
-      return Promise.resolve(new Card(state, new Mesh('card')));
-    });
-
-    sim = getPhSim();
-
-    sim.start();
-    await wait(100);
-
-    new Deck(
-      {
-        guid: 'deck',
-        name: 'deck',
-        type: ActorType.DECK,
-        cards: [
-          {
-            type: ActorType.CARD,
-            guid: 'card1',
-            name: 'card1',
-            faceURL: 'url1face',
-            backURL: 'url1back',
-            cols: 1,
-            rows: 1,
-            sequence: 0,
-          },
-          {
-            type: ActorType.CARD,
-            guid: 'card2',
-            name: 'card2',
-            faceURL: 'url2face',
-            backURL: 'url2back',
-            cols: 1,
-            rows: 1,
-            sequence: 0,
-          },
-        ],
-      },
-      new Mesh('deckMesh'),
-    );
-    await wait(100);
-    const initState = structuredClone(sim.toState());
-    await wait(250);
-    await (sim.actors[0] as Deck).pickItem('client', 1);
-    await wait(250);
-
-    actionBuilder.prevSimState = initState;
-    actionBuilder.sim = sim;
-
-    const state = sim.toState();
-    const actions = actionBuilder.getSimActions(state);
-
-    expect(actions).toContainEqual({ type: ServerAction.REMOVE_ACTOR, payload: 'deck' });
-    expect(actions.filter(action => action.type === ServerAction.SPAWN_ACTOR)).toHaveLength(1);
-    expect(actions.filter(action => action.type === ServerAction.SPAWN_PICKED_ACTOR)).toHaveLength(1);
-    expect(actions.some(action => action.type === ServerAction.RERENDER_DECK)).toBe(false);
   });
 });

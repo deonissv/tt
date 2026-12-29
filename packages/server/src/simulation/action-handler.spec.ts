@@ -1,4 +1,4 @@
-import { CreateBox, Logger, Mesh } from '@babylonjs/core';
+import { CreateBox, Logger } from '@babylonjs/core';
 import { ClientAction } from '@tt/actions';
 import { ActorType, type UnknownActorState } from '@tt/states';
 import { wait } from '@tt/utils';
@@ -6,7 +6,7 @@ import { getPhSim } from '../../test/testUtils';
 import { Client } from '../rooms/client';
 import { initHavok } from '../utils';
 import { ActionHandler } from './action-handler';
-import { Bag, Card, Deck, ServerBase, Tile, TileStack } from './actors';
+import { Bag, ServerBase, Tile, TileStack } from './actors';
 import { ServerActorBuilder } from './serverActorBuilder';
 
 const PICK_HIGHT = 1;
@@ -219,79 +219,6 @@ describe('handleAction', () => {
 
       expect(sim.actors.length).toBe(2);
       expect((sim.actors[0] as TileStack).size).toBe(2);
-    });
-
-    it('replaces a two-card deck with the drawn card and its remainder', async () => {
-      vi.spyOn(ServerActorBuilder, 'buildCard').mockImplementation(() => {
-        return Promise.resolve(
-          new Card(
-            {
-              type: ActorType.CARD,
-              guid: 'card',
-              name: 'card',
-              faceURL: '',
-              backURL: '',
-              rows: 1,
-              cols: 1,
-              sequence: 0,
-            },
-            new Mesh('cardMesh'),
-          ),
-        );
-      });
-
-      const sim = getPhSim();
-      new Deck(
-        {
-          guid: 'deck',
-          name: 'deck',
-          type: ActorType.DECK,
-          cards: [
-            {
-              type: ActorType.CARD,
-              guid: 'card',
-              name: 'card',
-              faceURL: '',
-              backURL: '',
-              cols: 1,
-              rows: 1,
-              sequence: 0,
-            },
-            {
-              type: ActorType.CARD,
-              guid: 'card',
-              name: 'card',
-              faceURL: '',
-              backURL: '',
-              cols: 1,
-              rows: 1,
-              sequence: 0,
-            },
-          ],
-        },
-        new Mesh('deckMesh'),
-      );
-
-      sim.start();
-      actionHandler.actors = sim.actors;
-      actionHandler.client = new Client({
-        code: 'client',
-        roleId: 1,
-        userId: 1,
-        username: 'client',
-      });
-      actionHandler.client.pickHeight = PICK_HIGHT;
-
-      await wait(100);
-      await actionHandler.handlePickItem('deck');
-
-      await wait(500);
-      expect(sim.actors.length).toBe(2);
-      expect(sim.actors.every(actor => actor instanceof Card)).toBe(true);
-      expect(new Set(sim.actors.map(actor => actor.guid)).size).toBe(2);
-
-      const state = sim.toState();
-      expect(state.actorStates!.length).toBe(2);
     });
 
     it('should draw fresh copies from an infinite bag without emptying it', async () => {

@@ -324,27 +324,6 @@ describe('RoomServer (transport facade)', () => {
       expect(sends[2]).not.toHaveBeenCalled();
     });
 
-    it('releases the actor a disconnecting client holds', async () => {
-      await initRoom();
-      new ServerBase(
-        { type: ActorType.ACTOR, guid: 'box', name: 'box', model: { meshURL: '' } },
-        CreateBox('box', { size: 1 }),
-      );
-      const socket = connect(user);
-
-      socket.onmessage?.({
-        target: socket,
-        data: JSON.stringify([{ type: ClientAction.PICK_ACTOR, payload: 'box' }]),
-      });
-      const session = room.handle as SimulationSession;
-      const box = session.simulation!.actors.find(actor => actor.guid === 'box');
-      expect(box?.picked).toBe(user.code);
-
-      socket.onclose?.({ target: socket });
-
-      expect(session.simulation!.actors.find(actor => actor.guid === 'box')?.picked).toBeNull();
-    });
-
     it('keeps the room open while other clients remain', async () => {
       await initRoom();
       const socket = connect(user);

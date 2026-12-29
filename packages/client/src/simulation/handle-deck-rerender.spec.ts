@@ -148,14 +148,17 @@ describe('deck updates while a grouped deck is loading', () => {
     expect(scene.meshes).toHaveLength(before);
   });
 
-  it('does not accumulate source meshes when deck textures remain unavailable', async () => {
+  it('imports the model once and leaks no source meshes while deck textures remain unavailable', async () => {
     vi.useFakeTimers();
-    vi.spyOn(Loader, '_loadMesh').mockImplementation(() => Promise.resolve(CreateBox('source', {}, scene)));
+    const imports = vi
+      .spyOn(Loader, '_loadMesh')
+      .mockImplementation(() => Promise.resolve(CreateBox('source', {}, scene)));
     vi.spyOn(Loader, 'loadTexture').mockResolvedValue(null);
     const before = scene.meshes.length;
     await sim.handleSpawnActor(state);
     await vi.advanceTimersByTimeAsync(5000);
     expect(scene.meshes).toHaveLength(before);
+    expect(imports.mock.calls.length).toBeLessThanOrEqual(1);
   });
 
   it('recovers a failed deck in the join snapshot without a duplicate spawn', async () => {
@@ -170,17 +173,6 @@ describe('deck updates while a grouped deck is loading', () => {
     } finally {
       joined.dispose();
     }
-  });
-
-  it('avoids repeated model imports for a persistently missing texture', async () => {
-    vi.useFakeTimers();
-    const imports = vi
-      .spyOn(Loader, '_loadMesh')
-      .mockImplementation(() => Promise.resolve(CreateBox('model', {}, scene)));
-    vi.spyOn(Loader, 'loadTexture').mockResolvedValue(null);
-    await sim.handleSpawnActor(state);
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(imports.mock.calls.length).toBeLessThanOrEqual(1);
   });
 
   it('applies queued rotation before waiting for a slow deck rerender', async () => {

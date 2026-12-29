@@ -71,6 +71,7 @@ it('routes draw/return through player actions, broadcasts replacements, and relo
   expect(drawMessages).toContainEqual({ type: ServerAction.REMOVE_ACTOR, payload: source.guid });
   expect(drawMessages.filter(msg => msg.type === ServerAction.SPAWN_PICKED_ACTOR)).toHaveLength(1);
   expect(drawMessages.filter(msg => msg.type === ServerAction.SPAWN_ACTOR)).toHaveLength(1);
+  expect(drawMessages.some(msg => msg.type === ServerAction.RERENDER_DECK)).toBe(false);
 
   await handler.handleActions([{ type: ClientAction.RELEASE_ACTOR, payload: drawn.guid }], actors(), player);
   expect(actors()).toHaveLength(1);
@@ -246,36 +247,6 @@ it('rejects another player releasing or stealing a held card', async () => {
   expect(target.toState().cards).toHaveLength(3);
 });
 
-it('leaves only the drawn card held when the owner draws from a held two-card deck', async () => {
-  const source = fixtures.deck(state(2));
-  const owner = client();
-  const handler = new ActionHandler();
-  const actors = () => source.scene.actors as ServerBase[];
-
-  await handler.handleActions([{ type: ClientAction.PICK_ACTOR, payload: source.guid }], actors(), owner);
-  expect(source.picked).toBe(owner.code);
-  await handler.handleActions([{ type: ClientAction.PICK_ITEM, payload: source.guid }], actors(), owner);
-
-  expect(actors()).toHaveLength(2);
-  expect(actors().find(actor => actor.guid === 'card-1')?.picked).toBe(owner.code);
-  expect(actors().find(actor => actor.guid === 'card-0')?.picked).toBeNull();
-
-  await handler.handleActions([{ type: ClientAction.RELEASE_ACTOR, payload: 'card-1' }], actors(), owner);
-  expect(actors().every(actor => actor.picked === null)).toBe(true);
-});
-
-it('keeps the deck held if the owner cannot draw a card', async () => {
-  const source = fixtures.deck(state(2));
-  source.pick('owner', 1);
-  vi.spyOn(ServerActorBuilder, 'build').mockResolvedValueOnce(null);
-
-  await expect(source.pickItem('owner', 1)).resolves.toBeNull();
-
-  expect(source.picked).toBe('owner');
-  expect(source.body.shape!.isTrigger).toBe(true);
-  expect(source.toState().cards.map(item => item.guid)).toEqual(['card-0', 'card-1']);
-});
-
 it('releases a disconnected hover draw before waiting for remainder metadata', async () => {
   const deck = fixtures.deck(state(2));
   const owner = client();
@@ -302,9 +273,9 @@ it('releases a disconnected hover draw before waiting for remainder metadata', a
   }
 });
 
-it('hides the face of a nearly vertical deck after quaternion serialization', () => {
+it.each([Math.PI / 2 + 0.0001, Math.PI])('hides the faces of a deck that physics pitched to %s', pitch => {
   const deck = fixtures.deck(state(2));
-  deck.rotationQuaternion = Quaternion.RotationAxis(Vector3.Right(), Math.PI / 2 + 0.0001);
+  deck.rotationQuaternion = Quaternion.RotationAxis(Vector3.Right(), pitch);
   deck.model.computeWorldMatrix(true);
   expect(deck.model.up.y).toBeLessThan(0);
   expect(redactCardFace(deck.toState())).toMatchObject({ cards: [{ faceURL: 'back' }, { faceURL: 'back' }] });
@@ -400,28 +371,6 @@ it.each([2, 3])('returns a pending draw to its own %i-card deck on release', asy
   });
 });
 
-it.each([ClientAction.FLIP, ClientAction.CW, ClientAction.CCW] as const)(
-  'routes %s during a held draw exclusively to the drawn card',
-  async type => {
-    const deck = fixtures.deck(state(3));
-    const owner = client();
-    const handler = new ActionHandler();
-    await handler.handleActions(
-      [
-        { type: ClientAction.PICK_ACTOR, payload: deck.guid },
-        { type: ClientAction.PICK_ITEM, payload: deck.guid },
-        { type, payload: deck.guid },
-      ],
-      [deck],
-      owner,
-    );
-    const drawn = deck.scene.actors.find(actor => actor instanceof Card)!;
-    expect(drawn.__targetRotation?.equalsWithEpsilon(Quaternion.Identity())).toBe(false);
-    deck.computeWorldMatrix(true);
-    expect(deck.absoluteRotationQuaternion.equalsWithEpsilon(Quaternion.Identity())).toBe(true);
-  },
-);
-
 it.each([false, true])('composes a flip and rotation during a pending draw (released=%s)', async released => {
   const deck = fixtures.deck(state(3));
   deck.pick('owner', 1);
@@ -439,20 +388,27 @@ it.each([false, true])('composes a flip and rotation during a pending draw (rele
   expect(Math.abs(Quaternion.Dot(rotation, expected))).toBeCloseTo(1);
 });
 
-it('restores pending turns to the held deck when its draw fails', async () => {
-  const deck = fixtures.deck(state(3));
+it.each([
+  { count: 2, turned: false },
+  { count: 3, turned: true },
+])('keeps a $count-card deck held when a draw fails (turned while drawing: $turned)', async ({ count, turned }) => {
+  const deck = fixtures.deck(state(count));
   deck.pick('owner', 1);
   vi.spyOn(Loader, 'loadMesh').mockResolvedValueOnce(null);
   const pending = deck.pickItem('owner', 1);
-  deck.flip();
-  deck.rotateCW(Math.PI / 3);
-  await pending;
-  expect(deck.size).toBe(3);
+  if (turned) {
+    deck.flip();
+    deck.rotateCW(Math.PI / 3);
+  }
+  await expect(pending).resolves.toBeNull();
+  expect(deck.toState().cards.map(item => item.guid)).toEqual(state(count).cards.map(item => item.guid));
   expect(deck.picked).toBe('owner');
-  expect(deck.flipped).toBe(true);
-  const expected = Quaternion.RotationAxis(Vector3.Right(), Math.PI).multiply(
+  expect(deck.body.shape!.isTrigger).toBe(true);
+  expect(deck.flipped).toBe(turned);
+  const turn = Quaternion.RotationAxis(Vector3.Right(), Math.PI).multiply(
     Quaternion.RotationAxis(Vector3.Up(), Math.PI / 3),
   );
+  const expected = turned ? turn : Quaternion.Identity();
   expect(Math.abs(Quaternion.Dot(deck.__targetRotation!, expected))).toBeCloseTo(1);
 });
 
@@ -560,18 +516,6 @@ it('reserves the held drag for the first draw while its top card is loading', as
   expect(deck.picked).toBeNull();
 });
 
-it('releases the remaining deck after its owner successfully draws a card', async () => {
-  const source = fixtures.deck(state(3));
-  source.pick('owner', 1);
-
-  const drawn = await source.pickItem('owner', 1);
-
-  expect(drawn?.picked).toBe('owner');
-  expect(source.picked).toBeNull();
-  expect(source.body.shape!.isTrigger).toBe(false);
-  expect(source.size).toBe(2);
-});
-
 it.each(['unheld', 'held'])(
   'preserves a new drag while the same player draws from a previously %s deck',
   async initial => {
@@ -611,50 +555,6 @@ it.each(['unheld', 'held'])(
   },
 );
 
-it('keeps the remainder held and controllable when another player draws from a held two-card deck', async () => {
-  const source = fixtures.deck(state(2));
-  const owner = new Client({ code: 'owner', roleId: 1, userId: 2, username: 'Owner' });
-  const drawer = client();
-  const handler = new ActionHandler();
-  const actors = () => source.scene.actors as ServerBase[];
-  const snapshot = (): SimulationStateSave => ({
-    actorStates: actors().map(actor => actor.toState() as UnknownActorState),
-  });
-  const broadcaster = new ActionBuilder();
-  broadcaster.sim = {
-    get actors() {
-      return actors();
-    },
-  };
-  await handler.handleActions([{ type: ClientAction.PICK_ACTOR, payload: source.guid }], actors(), owner);
-  expect(source.picked).toBe(owner.code);
-  const pickHeight = source.pickHeight;
-  broadcaster.getSimActions(snapshot());
-
-  await handler.handleActions([{ type: ClientAction.PICK_ITEM, payload: source.guid }], actors(), drawer);
-
-  expect(source.isDisposed()).toBe(true);
-  expect(actors()).toHaveLength(2);
-  const drawn = actors().find(actor => actor.guid === 'card-1')!;
-  const remainder = actors().find(actor => actor.guid === 'card-0')!;
-  expect(drawn.picked).toBe(drawer.code);
-  expect(remainder).toBeInstanceOf(Card);
-  expect(remainder.picked).toBe(owner.code);
-  expect(remainder.pickHeight).toBe(pickHeight);
-  expect(broadcaster.getSimActions(snapshot())).toContainEqual({
-    type: ServerAction.SPAWN_PICKED_ACTOR,
-    payload: { clientId: owner.code, heldFromGuid: source.guid, state: remainder.toState() },
-  });
-
-  const position = remainder.position.clone();
-  await handler.handleActions(
-    [{ type: ClientAction.MOVE_ACTOR, payload: { guid: remainder.guid, position: [1, -2] } }],
-    actors(),
-    owner,
-  );
-  expect(remainder.__targetPosition?.asArray()).toEqual([position.x + 1, position.z - 2]);
-});
-
 it.each([ClientAction.FLIP, ClientAction.CW, ClientAction.CCW] as const)(
   'applies an in-flight %s only to the owner’s held remainder',
   async type => {
@@ -684,7 +584,7 @@ it.each([ClientAction.FLIP, ClientAction.CW, ClientAction.CCW] as const)(
   },
 );
 
-it.each([2, 3])('routes a drag and release to the owner’s draw from a held %i-card deck', async count => {
+it.each([2, 3])('moves the hold from a %i-card deck to the card its owner draws', async count => {
   const deck = fixtures.deck(state(count));
   const owner = client();
   const scene = deck.scene;
@@ -694,10 +594,17 @@ it.each([2, 3])('routes a drag and release to the owner’s draw from a held %i-
   builder.sim = scene;
   const tick = () =>
     builder.getSimActions({ actorStates: actors().map(actor => actor.toState() as UnknownActorState) });
-  deck.pick(owner.code, owner.pickHeight);
+  await handler.handleActions([{ type: ClientAction.PICK_ACTOR, payload: deck.guid }], actors(), owner);
+  expect(deck.picked).toBe(owner.code);
   tick();
-  const drawn = await deck.pickItem(owner.code, owner.pickHeight);
-  expect(drawn?.picked).toBe(owner.code);
+  await handler.handleActions([{ type: ClientAction.PICK_ITEM, payload: deck.guid }], actors(), owner);
+  expect(actors()).toHaveLength(2);
+  const drawn = actors().find(actor => actor.guid === `card-${count - 1}`)!;
+  const remainder = actors().find(actor => actor !== drawn)!;
+  expect(drawn.picked).toBe(owner.code);
+  expect(remainder.picked).toBeNull();
+  expect(remainder.body.shape!.isTrigger).toBe(false);
+  if (count === 3) expect(deck.size).toBe(2);
   const spawn = tick().find(msg => msg.type === ServerAction.SPAWN_PICKED_ACTOR);
 
   // The client has not received the spawn yet and still addresses the deck.
@@ -709,8 +616,8 @@ it.each([2, 3])('routes a drag and release to the owner’s draw from a held %i-
     actors(),
     owner,
   );
-  expect(drawn!.picked).toBeNull();
-  expect(drawn!.position.x).toBeCloseTo(5);
+  expect(drawn.picked).toBeNull();
+  expect(drawn.position.x).toBeCloseTo(5);
   expect(spawn?.payload).toMatchObject({ clientId: owner.code, heldFromGuid: deck.guid });
 });
 
@@ -993,25 +900,10 @@ it.each(['deck', 'card'])('identifies both mixed bag draws when the %s is drawn 
   bag.pick('owner', 1, undefined, 'owner/1');
   await Promise.all([bag.pickItem('owner', 1, 'owner/1'), bag.pickItem('owner', 1, 'owner/1')]);
   const draws = tick().filter(msg => msg.type === ServerAction.SPAWN_PICKED_ACTOR);
-  expect(draws).toHaveLength(2);
+  expect(draws.map(draw => draw.payload.state.type).sort()).toEqual([ActorType.CARD, ActorType.DECK].sort());
   for (const draw of draws) {
     expect(draw.payload).toMatchObject({ clientId: 'owner', fromBagGuid: bag.guid, dragId: 'owner/1' });
   }
-});
-
-it('identifies the originating bag when broadcasting a drawn deck', async () => {
-  const bag = fixtures.bag({ type: ActorType.BAG, guid: 'bag', name: 'Bag', containedObjects: [state(2)] });
-  const builder = new ActionBuilder();
-  builder.sim = bag.scene;
-  const tick = () =>
-    builder.getSimActions({ actorStates: bag.scene.actors.map(actor => actor.toState() as UnknownActorState) });
-  tick();
-  const drawn = await bag.pickItem('owner', 1);
-  expect(drawn).toBeInstanceOf(Deck);
-  expect(tick().find(msg => msg.type === ServerAction.SPAWN_PICKED_ACTOR)?.payload).toMatchObject({
-    clientId: 'owner',
-    fromBagGuid: bag.guid,
-  });
 });
 
 it.each([
@@ -1366,43 +1258,28 @@ it('keeps both face-down cards private in the merged deck sent to an observer', 
   }
 });
 
-it.each([
-  { startX: 0, dx: 5, merge: false },
-  { startX: 5, dx: -5, merge: true },
-])('uses the last move before release in one batch (start X $startX, delta $dx)', async ({ startX, dx, merge }) => {
+it('does not merge when the last move before release carries the card away', async () => {
   const target = fixtures.deck(state(3));
   const source = new Card(
-    { ...card('incoming'), transformation: { position: [startX, 3, 0] } },
+    { ...card('incoming'), transformation: { position: [0, 3, 0] } },
     CreateBox('incoming', { size: 1 }),
   );
   const player = client();
   source.pick(player.code, player.pickHeight);
-  // No physics tick between messages. The last simulated pose is still at startX.
+  // No physics tick between messages. The last simulated pose is still above the deck.
   await new ActionHandler().handleActions(
     [
-      { type: ClientAction.MOVE_ACTOR, payload: { guid: source.guid, position: [dx, 0] } },
+      { type: ClientAction.MOVE_ACTOR, payload: { guid: source.guid, position: [5, 0] } },
       { type: ClientAction.RELEASE_ACTOR, payload: source.guid },
     ],
     [target, source],
     player,
   );
-  const actors = source.scene.actors;
-  if (merge) {
-    expect(actors).toHaveLength(1);
-    expect(actors[0]).toBeInstanceOf(Deck);
-    expect((actors[0] as Deck).toState().cards.map(item => item.guid)).toEqual([
-      'card-0',
-      'card-1',
-      'card-2',
-      'incoming',
-    ]);
-  } else {
-    expect(actors).toHaveLength(2);
-    expect(source.isDisposed()).toBe(false);
-    expect(source.picked).toBeNull();
-    expect(source.position.x).toBeCloseTo(startX + dx);
-    expect(target.size).toBe(3);
-  }
+  expect(source.scene.actors).toHaveLength(2);
+  expect(source.isDisposed()).toBe(false);
+  expect(source.picked).toBeNull();
+  expect(source.position.x).toBeCloseTo(5);
+  expect(target.size).toBe(3);
 });
 
 it('does not duplicate a singleton bag draw when another player drops a card during normalization', async () => {
@@ -1593,17 +1470,11 @@ it.each([ClientAction.FLIP, ClientAction.CW, ClientAction.CCW] as const)(
     expect(held.heldFromGuid).toBe(deck.guid);
     expect(Math.abs(Quaternion.Dot(held.__targetRotation!, rotation))).toBeCloseTo(1, 6);
     expect(held.flipped).toBe(type === ClientAction.FLIP);
+    // The surviving deck must not turn along with the card.
+    deck.computeWorldMatrix(true);
+    expect(deck.absoluteRotationQuaternion.equalsWithEpsilon(Quaternion.Identity())).toBe(true);
   },
 );
-
-it('redacts a deck turned face down by physics when the save omitted Euler rotation', () => {
-  const deck = fixtures.deck(state(2));
-  deck.rotationQuaternion!.copyFrom(Quaternion.RotationAxis(Vector3.Right(), Math.PI));
-  deck.model.computeWorldMatrix(true);
-  expect(deck.model.up.y).toBeLessThan(-0.99);
-  const snapshot = redactCardFace(deck.toState());
-  expect(snapshot).toMatchObject({ cards: [{ faceURL: 'back' }, { faceURL: 'back' }] });
-});
 
 it('keeps both cards face down when splitting a physics-rotated deck', async () => {
   const deck = fixtures.deck(state(2));

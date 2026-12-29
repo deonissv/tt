@@ -113,30 +113,6 @@ describe('server card geometry', () => {
     },
   );
 
-  it('spawns after the metadata deadline even when the image request never settles', async () => {
-    const sim = getPhSim();
-    vi.useFakeTimers();
-    try {
-      vi.spyOn(Loader, 'loadMesh').mockResolvedValue(CreateBox('card', {}, sim.scene));
-      vi.spyOn(Loader, 'fetchFile').mockImplementation(
-        () =>
-          new Promise(() => {
-            /* Request stays pending. */
-          }),
-      );
-      const pending = Card.fromState(state);
-      await vi.advanceTimersByTimeAsync(5_000);
-      const actor = await pending;
-      expect(actor).not.toBeNull();
-      expect(actor!.toState().faceAspectRatio).toBe(1);
-      expect(actor!.model.scaling.x).toBeCloseTo(1.6);
-    } finally {
-      vi.useRealTimers();
-      sim.scene.dispose();
-      sim.engine.dispose();
-    }
-  });
-
   it('keeps a loading card in the scene that owns its mesh when another room starts', async () => {
     const first = getPhSim();
     let second: ReturnType<typeof getPhSim> | undefined;
@@ -161,23 +137,31 @@ describe('server card geometry', () => {
     }
   });
 
-  it.each(['missing', 'rejected', 'invalid'] as const)('spawns even when face metadata is %s', async failure => {
-    const sim = getPhSim();
-    try {
-      vi.spyOn(Loader, 'loadMesh').mockResolvedValue(CreateBox('card', {}, sim.scene));
-      const fetch = vi.spyOn(Loader, 'fetchFile');
-      if (failure === 'missing') fetch.mockResolvedValue(null);
-      else if (failure === 'rejected') fetch.mockRejectedValue(new Error('unavailable'));
-      else fetch.mockResolvedValue({ url: 'data:text/plain;base64,bm90IGFuIGltYWdl', mime: MimeType.PNG });
-      const actor = await Card.fromState(state);
-      expect(actor).not.toBeNull();
-      expect(actor!.toState().faceAspectRatio).toBe(1);
-      expect(actor!.model.scaling.x).toBeCloseTo(1.6);
-    } finally {
-      sim.scene.dispose();
-      sim.engine.dispose();
-    }
-  });
+  it.each(['stalled', 'missing', 'rejected', 'invalid'] as const)(
+    'spawns even when face metadata is %s',
+    async failure => {
+      const sim = getPhSim();
+      vi.useFakeTimers();
+      try {
+        vi.spyOn(Loader, 'loadMesh').mockResolvedValue(CreateBox('card', {}, sim.scene));
+        const fetch = vi.spyOn(Loader, 'fetchFile');
+        if (failure === 'stalled') fetch.mockReturnValue(new Promise(() => undefined));
+        else if (failure === 'missing') fetch.mockResolvedValue(null);
+        else if (failure === 'rejected') fetch.mockRejectedValue(new Error('unavailable'));
+        else fetch.mockResolvedValue({ url: 'data:text/plain;base64,bm90IGFuIGltYWdl', mime: MimeType.PNG });
+        const pending = Card.fromState(state);
+        await vi.advanceTimersByTimeAsync(5000);
+        const actor = await pending;
+        expect(actor).not.toBeNull();
+        expect(actor!.toState().faceAspectRatio).toBe(1);
+        expect(actor!.model.scaling.x).toBeCloseTo(1.6);
+      } finally {
+        vi.useRealTimers();
+        sim.scene.dispose();
+        sim.engine.dispose();
+      }
+    },
+  );
 
   beforeAll(async () => {
     await initHavok();
